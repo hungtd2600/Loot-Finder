@@ -1,0 +1,2 @@
+/android/gradlew text eol=lf
+/android/native/calibration/**/*.bin binary

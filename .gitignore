@@ -1,0 +1,10 @@
+.env
+/.idea/
+/.toolchain/
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+/android/build/
+/android/app/build/
+/android/native/target/
+/android/*.apk

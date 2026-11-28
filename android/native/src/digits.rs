@@ -1,0 +1,185 @@
+use crate::image::{Frame, Rect};
+
+const COLUMNS: usize = 12;
+const ROWS: usize = 18;
+pub const GLYPH_BYTES: usize = COLUMNS * ROWS + 1;
+pub const RECORD_BYTES: usize = GLYPH_BYTES + 1;
+
+pub fn glyphs(frame: &Frame, rect: Rect) -> Option<Vec<Vec<u8>>> {
+    if !frame.contains(rect) || rect.w > 1024 || rect.h > 180 || rect.h < 8 {
+        return None;
+    }
+    let area = rect.w * rect.h;
+    let mut mask = Vec::with_capacity(area);
+    for y in 0..rect.h {
+        for x in 0..rect.w {
+            // The loot panel uses pale strokes normally and yellow strokes for boosted loot.
+            let [r, g, b] = frame.rgb(rect.x + x, rect.y + y);
+            let light = frame.luma(rect.x + x, rect.y + y);
+            let pale = light >= 192 && r.max(g).max(b) - r.min(g).min(b) <= 45;
+            let yellow = r >= 215 && g >= 205 && g.saturating_sub(b) >= 35 && r.abs_diff(g) <= 48;
+            mask.push(pale || yellow);
+        }
+    }
+    let columns = ink_per_column(&mask, rect.w);
+    split_glyphs(&mask, &columns, rect).or_else(|| {
+        // Background specks can bridge a gap or widen a neighboring digit.
+        remove_short_components(&mut mask, rect);
+        split_glyphs(&mask, &ink_per_column(&mask, rect.w), rect)
+    })
+}
+
+fn ink_per_column(mask: &[bool], width: usize) -> Vec<usize> {
+    let mut columns = vec![0usize; width];
+    for row in mask.chunks_exact(width) {
+        for (ink, present) in columns.iter_mut().zip(row) {
+            *ink += usize::from(*present);
+        }
+    }
+    columns
+}
+
+fn remove_short_components(mask: &mut [bool], rect: Rect) {
+    let mut visited = vec![false; mask.len()];
+    let mut points = Vec::new();
+    for start in 0..mask.len() {
+        if !mask[start] || visited[start] {
+            continue;
+        }
+        points.clear();
+        points.push(start);
+        visited[start] = true;
+        let mut cursor = 0;
+        let mut top = start / rect.w;
+        let mut bottom = top;
+        while let Some(&index) = points.get(cursor) {
+            cursor += 1;
+            let x = index % rect.w;
+            let y = index / rect.w;
+            top = top.min(y);
+            bottom = bottom.max(y);
+            for row in y.saturating_sub(1)..=(y + 1).min(rect.h - 1) {
+                for col in x.saturating_sub(1)..=(x + 1).min(rect.w - 1) {
+                    let neighbor = row * rect.w + col;
+                    if mask[neighbor] && !visited[neighbor] {
+                        visited[neighbor] = true;
+                        points.push(neighbor);
+                    }
+                }
+            }
+        }
+        if bottom + 1 - top < rect.h * 2 / 5 {
+            for &index in &points {
+                mask[index] = false;
+            }
+        }
+    }
+}
+
+fn split_glyphs(mask: &[bool], columns: &[usize], rect: Rect) -> Option<Vec<Vec<u8>>> {
+    let mut results = Vec::new();
+    let mut x = 0;
+    while x < rect.w {
+        if columns[x] == 0 {
+            x += 1;
+            continue;
+        }
+        let start = x;
+        while x < rect.w && columns[x] > 0 {
+            x += 1;
+        }
+        let mut top = rect.h;
+        let mut bottom = 0;
+        let mut ink = 0;
+        for y in 0..rect.h {
+            let count = mask[y * rect.w + start..y * rect.w + x].iter().filter(|v| **v).count();
+            if count > 0 {
+                top = top.min(y);
+                bottom = y + 1;
+                ink += count;
+            }
+        }
+        let height = bottom.saturating_sub(top);
+        let width = x - start;
+        // Skip a small grouping separator, or reject a blob that cannot be one digit.
+        if height < rect.h * 2 / 5 && (ink <= rect.h || height <= 3) {
+            continue;
+        }
+        if height < rect.h * 2 / 5 || width > height || ink < height || results.len() >= 9 {
+            return None;
+        }
+        let mut normalized = Vec::with_capacity(GLYPH_BYTES);
+        normalized.push((width * 120 / height) as u8);
+        for v in 0..ROWS {
+            for u in 0..COLUMNS {
+                let y = top + (2 * v + 1) * height / (2 * ROWS);
+                let x = start + (2 * u + 1) * width / (2 * COLUMNS);
+                normalized.push(u8::from(mask[y * rect.w + x]));
+            }
+        }
+        results.push(normalized);
+    }
+    (!results.is_empty()).then_some(results)
+}
+
+pub fn label(frame: &Frame, rect: Rect, answer: &[u8]) -> Option<Vec<u8>> {
+    let glyphs = glyphs(frame, rect)?;
+    if glyphs.len() != answer.len() || !answer.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut records = Vec::with_capacity(glyphs.len() * RECORD_BYTES);
+    for (glyph, digit) in glyphs.into_iter().zip(answer) {
+        records.push(*digit - b'0');
+        records.extend(glyph);
+    }
+    Some(records)
+}
+
+pub fn read(frame: &Frame, rect: Rect, samples: &[u8]) -> Option<i32> {
+    let mut value = 0i32;
+    for glyph in glyphs(frame, rect)? {
+        let mut best = [usize::MAX; 10];
+        for sample in samples.chunks_exact(RECORD_BYTES) {
+            let digit = sample[0] as usize;
+            if digit >= 10 {
+                return None;
+            }
+            let diff = glyph[0].abs_diff(sample[1]) as usize * 2
+                + glyph[1..].iter().zip(&sample[2..]).filter(|(a, b)| a != b).count();
+            best[digit] = best[digit].min(diff);
+        }
+        let winner = best.iter().enumerate().min_by_key(|(_, d)| *d)?.0;
+        let score = best[winner];
+        let runner_up = best.iter().enumerate().filter(|(d, _)| *d != winner).map(|(_, s)| *s).min()?;
+        if score > 42 || runner_up.saturating_sub(score) < 9 {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(winner as i32)?;
+    }
+    Some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_background_component_does_not_merge_two_digits() {
+        let rect = Rect { x: 0, y: 0, w: 30, h: 20 };
+        let mut pixels = vec![0; rect.w * rect.h * 4];
+        let mut mark = |x, y| {
+            let offset: usize = (y * rect.w + x) * 4;
+            pixels[offset..offset + 3].fill(255);
+        };
+        for y in 2..17 {
+            for x in (2..8).chain(17..23) {
+                mark(x, y);
+            }
+        }
+        for x in 8..17 {
+            mark(x, 19);
+        }
+        let frame = Frame::new(&pixels, rect.w, rect.h, rect.w * 4).unwrap();
+        assert_eq!(glyphs(&frame, rect).unwrap().len(), 2);
+    }
+}

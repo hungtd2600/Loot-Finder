@@ -1,0 +1,62 @@
+plugins {
+    id("com.android.application") version "9.2.1"
+}
+
+val arm64Library = layout.buildDirectory.dir("generated/rustJniLibs")
+val buildRust by tasks.registering(Exec::class) {
+    val os = System.getProperty("os.name").lowercase()
+    val windows = os.startsWith("windows")
+    val host = when {
+        windows -> "windows-x86_64"
+        os.startsWith("linux") -> "linux-x86_64"
+        else -> "darwin-x86_64"
+    }
+    val sdk = providers.environmentVariable("ANDROID_HOME")
+    val ndk = providers.environmentVariable("ANDROID_NDK_HOME")
+        .orElse(sdk.map { "$it/ndk/27.2.12479018" })
+    val manifest = rootProject.file("native/Cargo.toml")
+    val targetDir = layout.buildDirectory.dir("rustTarget").get().asFile
+    val output = arm64Library.get().file("arm64-v8a/libloot_finder.so").asFile
+    inputs.files(fileTree(rootProject.file("native")) { exclude("target/**") })
+    inputs.property("ndkPath", ndk.orElse(""))
+    outputs.file(output)
+    workingDir(manifest.parentFile)
+    commandLine("cargo", "build", "--locked", "--release", "--target", "aarch64-linux-android")
+    environment("CARGO_TARGET_DIR", targetDir.absolutePath)
+    doFirst {
+        val ndkRoot = ndk.orNull ?: error("Set ANDROID_NDK_HOME or ANDROID_HOME before building.")
+        val bin = file("$ndkRoot/toolchains/llvm/prebuilt/$host/bin")
+        val clang = bin.resolve(if (windows) "clang.exe" else "clang")
+        check(clang.isFile) { "Android NDK clang not found at $clang" }
+        environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", clang.absolutePath)
+        environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS", "-Clink-arg=--target=aarch64-linux-android26 -Clink-arg=-Wl,-z,max-page-size=16384")
+    }
+    doLast {
+        targetDir.resolve("aarch64-linux-android/release/libloot_finder.so").copyTo(output, overwrite = true)
+    }
+}
+
+android {
+    namespace = "io.github.lootfinder"
+    compileSdk {
+        version = release(36) {
+            minorApiLevel = 1
+        }
+    }
+
+    defaultConfig {
+        applicationId = "io.github.lootfinder"
+        minSdk = 28
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+        ndk { abiFilters.add("arm64-v8a") }
+    }
+    sourceSets.getByName("main").jniLibs.directories.add(arm64Library.get().asFile.absolutePath)
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+tasks.named("preBuild").configure { dependsOn(buildRust) }
