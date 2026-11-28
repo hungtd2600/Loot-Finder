@@ -20,6 +20,7 @@ internal class CalibrationImage(
     var selected: Int = 0
         private set
     var afterSelection: () -> Unit = {}
+    var onPoint: ((Point) -> Unit)? = null
     private val fixed = existing != null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val dest = RectF()
@@ -64,6 +65,11 @@ internal class CalibrationImage(
             ((event.x - dest.left) * screenshot.width / dest.width()).toInt(),
             ((event.y - dest.top) * screenshot.height / dest.height()).toInt()
         )
+        onPoint?.let {
+            it(point)
+            invalidate()
+            return true
+        }
         val first = corner
         if (first == null) {
             corner = point

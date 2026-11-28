@@ -4,17 +4,29 @@ APK ARM64 chạy trực tiếp trên điện thoại và đọc Gold, Elixir, Da
 
 ## Bắt đầu tìm nhà
 
-1. Bật **Loot Finder** trong cài đặt trợ năng. Trong Loot Finder, bấm **Bắt đầu tìm** rồi đồng ý chia sẻ toàn màn hình.
+1. Bật **Loot Finder** trong cài đặt trợ năng. Với đội hình tự thả quân, chọn **Đủ số trận đã đặt** hoặc **Đến khi bấm Dừng**. Bấm **Bắt đầu tìm**, xác nhận đội hình và đồng ý chia sẻ toàn màn hình.
 2. App tự mở Clash of Clans. Nếu đang ở làng chính, app chụm hai ngón một lần để thu nhỏ rồi bấm **Chiến đấu → Tìm trận đấu → Tấn công**. Nếu game mở ở một màn đã nhận ra giữa luồng, app tiếp tục ở bước đó.
 3. Khi thấy màn xem nhà đối thủ có nút **Tiếp theo**, app đọc ba số. Nếu kẹt khi chuyển màn, app tạm dừng và báo tên nút đã bấm trong thông báo. Nếu gặp màn lạ, app tạm dừng để bạn kiểm tra.
 
 Bạn có thể bấm **Dừng** trong thông báo. Khi bắt đầu phiên mới, Android sẽ hỏi quyền chia sẻ lại.
 
+Nhập ngưỡng **Vàng**, **Tiên dược** và **Hắc tiên dược** trên màn hình chính. Loot Finder lưu bộ ngưỡng dùng gần nhất khi bắt đầu phiên.
+
 | Kết quả | Ứng dụng |
 | --- | --- |
-| Gold ≥ 1.000.000, Elixir ≥ 1.000.000 và Dark Elixir ≥ 10.000 | Dừng ở nhà hiện tại và rung ngắn một lần. |
+| Cả ba tài nguyên đạt ngưỡng đã đặt | Rung ngắn. Nếu đã chọn mẫu **Quân chính**, app chuẩn bị thả quân. Khi chọn **Thả quân thủ công**, app dừng ở nhà đang xem. |
 | Đọc chắc cả ba số và có số dưới ngưỡng | Bấm Next một lần và chờ đến khi xác nhận nhà đã đổi. |
-| Không đọc chắc hoặc không xác nhận được sau 12 giây kể từ quyết định Next | Tạm dừng để bạn kiểm tra màn hình. |
+| Hết 8 giây đọc số hoặc hết 25 giây kể từ quyết định bấm **Tiếp theo** mà chưa xác nhận nhà mới | Tạm dừng để bạn kiểm tra màn hình. |
+
+App chờ tối đa 45 giây để game xuất hiện ở chế độ ngang, 15 giây cho mỗi lần chuyển màn sau **Chiến đấu** hoặc **Tìm trận đấu**, và 60 giây để thấy nhà đầu tiên sau **Tấn công**. Khi nhận ra màn kế tiếp, app tiếp tục ngay.
+
+## Chọn quân để tự thả
+
+1. Mở **Đội hình → Thêm mẫu quân** và chọn ảnh toàn màn hình 2400 × 1080 chụp khi ô quân còn lính. Chạm đúng ô trên ảnh, kiểm tra chân dung, đặt tên và lưu. Với tướng, dùng **Thêm mẫu tướng** và ảnh thanh quân lúc tướng chưa xuống sân.
+2. Trong thư viện mẫu, chạm thẻ để chọn quân chính hoặc thêm quân bổ sung. Chạm thẻ đang triển khai để đổi thứ tự trong nhóm hoặc thay ảnh. Mỗi thẻ tướng hiện lần gần nhất app nhận ra tướng đó khi đối chiếu thanh quân. Với thẻ thiếu ảnh, app sẽ tự bổ sung khi nhận diện đúng mẫu. Bạn có thể dùng **Thay ảnh hiển thị** để chọn ảnh khác.
+3. Khi gặp nhà đạt ngưỡng, app vuốt lên rồi sang trái, tìm vạch đỏ ở cạnh dưới bên phải và tính hai đầu đường thả. App chạm A rồi kéo qua lại cho đến khi quân chính hết. Sau đó app dùng cùng đoạn để thả từng loại quân bổ sung đã chọn. App bỏ qua quân bổ sung vắng mặt hoặc đã hết, và tạm dừng nếu không phân biệt được mẫu hoặc hai lượt kéo liên tiếp không làm số quân giảm.
+4. Trước khi thả quân đầu tiên, app đối chiếu đủ bốn tướng đã xác nhận với thanh quân. Sau khi thả từng tướng tại điểm A, app kiểm tra ô tướng đã chuyển sang trạng thái chiến đấu. App đợi 3 giây sau tướng cuối rồi bấm từng kỹ năng còn sẵn sàng và kiểm tra ô đã chuyển xám.
+5. App chờ tối đa 3 phút để thấy **Về làng**, dù thắng hay thua. Khi nút hiện ổn định, app bấm một lần và chờ tối đa 45 giây để xác nhận làng chính. Sau đó app tính trận vừa đánh và tìm tiếp với đội hình cùng ngưỡng đã xác nhận đầu phiên, hoặc dừng nếu đủ số trận.
 
 ## Hiệu chỉnh trên điện thoại
 

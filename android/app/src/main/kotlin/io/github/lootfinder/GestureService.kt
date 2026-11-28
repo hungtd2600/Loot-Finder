@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 
 class GestureService : AccessibilityService() {
@@ -58,6 +59,35 @@ class GestureService : AccessibilityService() {
                 .addStroke(GestureDescription.StrokeDescription(left, 0, 500))
                 .addStroke(GestureDescription.StrokeDescription(right, 0, 500))
                 .build(), valid, done)
+        }
+
+        fun move(
+            x: Float, y: Float, toX: Float, toY: Float, hold: Boolean,
+            valid: () -> Boolean, done: (Boolean) -> Unit,
+        ) {
+            val path = Path().apply { moveTo(x, y); lineTo(toX, toY) }
+            if (!hold) {
+                dispatch(GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(path, 0, 450)).build(), valid, done)
+                return
+            }
+            val startedAt = SystemClock.uptimeMillis()
+            val press = GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0, 650, true)
+            dispatch(GestureDescription.Builder().addStroke(press).build(), valid) { completed ->
+                if (!completed) {
+                    done(false)
+                } else {
+                    // A stationary stroke may report completion as soon as its down event is sent.
+                    main.postAtTime({
+                        if (!valid()) {
+                            done(false)
+                        } else {
+                            val drag = press.continueStroke(path, 0, 1650, false)
+                            dispatch(GestureDescription.Builder().addStroke(drag).build(), valid, done)
+                        }
+                    }, startedAt + 650)
+                }
+            }
         }
 
         private fun dispatch(gesture: GestureDescription, valid: () -> Boolean, done: (Boolean) -> Unit) {

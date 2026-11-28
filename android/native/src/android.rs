@@ -1,14 +1,31 @@
 use crate::{digits, image, Finder, Frame, Profile, Rect};
 use crate::navigation::{Navigation, Step};
+use crate::deployment::{self, Deployment};
 use jni::objects::{JByteArray, JByteBuffer, JClass, JIntArray};
 use jni::sys::{jbyteArray, jint, jintArray, jlong};
 use jni::JNIEnv;
 use std::ptr::null_mut;
 
+#[no_mangle]
+pub extern "system" fn Java_io_github_lootfinder_Native_samePortrait(
+    env: JNIEnv,
+    _class: JClass,
+    model: JByteArray,
+    sample: JByteArray,
+    hero: jni::sys::jboolean,
+) -> jni::sys::jboolean {
+    env.convert_byte_array(&model).ok().zip(env.convert_byte_array(&sample).ok())
+        .is_some_and(|(model, sample)| deployment::same_portrait(&model, &sample, hero != 0)) as jni::sys::jboolean
+}
+
 struct Session {
     finder: Finder,
+    thresholds: [i32; 3],
     profile: Profile,
     navigation: Option<Navigation>,
+    troop: Vec<u8>,
+    heroes: Vec<u8>,
+    deployment: Option<Deployment>,
 }
 
 fn rects<const N: usize>(env: &JNIEnv, array: &JIntArray) -> Option<[Rect; N]> {
@@ -82,6 +99,38 @@ pub extern "system" fn Java_io_github_lootfinder_Native_buttonModel(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_lootfinder_Native_troopBounds(
+    env: JNIEnv,
+    _class: JClass,
+    rgba: JByteBuffer,
+    width: jint,
+    height: jint,
+    stride: jint,
+    x: jint,
+    y: jint,
+) -> jintArray {
+    (|| {
+        let frame = frame(&env, &rgba, width, height, stride)?;
+        let rect = deployment::bounds_at(&frame, x.try_into().ok()?, y.try_into().ok()?)?;
+        let result = env.new_int_array(4).ok()?;
+        env.set_int_array_region(&result, 0, &[rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32]).ok()?;
+        Some(result.into_raw())
+    })().unwrap_or(null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_lootfinder_Native_defaultHero(
+    env: JNIEnv,
+    _class: JClass,
+    index: jint,
+) -> jbyteArray {
+    (|| {
+        let model = deployment::DEFAULT_HEROES.get(usize::try_from(index).ok()?)?;
+        Some(env.byte_array_from_slice(*model).ok()?.into_raw())
+    })().unwrap_or(null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_lootfinder_Native_create(
     env: JNIEnv,
     _class: JClass,
@@ -89,6 +138,8 @@ pub extern "system" fn Java_io_github_lootfinder_Native_create(
     button_bytes: JByteArray,
     digit_bytes: JByteArray,
     limits: JIntArray,
+    troop_bytes: JByteArray,
+    hero_bytes: JByteArray,
 ) -> jlong {
     (|| {
         let [gold, elixir, dark, button, scene] = rects(&env, &bounds)?;
@@ -96,6 +147,12 @@ pub extern "system" fn Java_io_github_lootfinder_Native_create(
         let digits = env.convert_byte_array(&digit_bytes).ok()?;
         let mut thresholds = [0; 3];
         env.get_int_array_region(limits, 0, &mut thresholds).ok()?;
+        let troop = env.convert_byte_array(&troop_bytes).ok()?;
+        let heroes = env.convert_byte_array(&hero_bytes).ok()?;
+        if thresholds.iter().any(|limit| *limit < 0) || troop.len() % image::BUTTON_BYTES != 0 ||
+            (!heroes.is_empty() && heroes.len() != 4 * image::BUTTON_BYTES) {
+            return None;
+        }
         let mut covered = [false; 10];
         let records = digits.chunks_exact(digits::RECORD_BYTES);
         if !records.remainder().is_empty() || button_model.len() != image::BUTTON_BYTES {
@@ -110,8 +167,12 @@ pub extern "system" fn Java_io_github_lootfinder_Native_create(
         let profile = Profile { loot: [gold, elixir, dark], button, scene, button_model, digits };
         Some(Box::into_raw(Box::new(Session {
             finder: Finder::new(thresholds),
+            thresholds,
             profile,
             navigation: Some(Navigation::default()),
+            troop,
+            heroes,
+            deployment: None,
         })) as jlong)
     })().unwrap_or(0)
 }
@@ -131,6 +192,29 @@ pub extern "system" fn Java_io_github_lootfinder_Native_step(
         let frame = frame(&env, &rgba, width, height, stride)?;
         // The session is created, stepped and disposed on the same Kotlin worker.
         let session = unsafe { (handle as *mut Session).as_mut() }?;
+        if session.navigation.is_some() && !session.troop.is_empty() && crate::navigation::return_button(&frame).is_some() {
+            let mut deployment = Deployment::new(timestamp);
+            deployment.wait_for_result(timestamp);
+            session.deployment = Some(deployment);
+            session.navigation = None;
+        }
+        if let Some(deployment) = session.deployment.as_mut() {
+            let signature = image::button_signature(&frame, session.profile.button)?;
+            let preview = image::matching_button(&session.profile.button_model, &signature);
+            let unit = deployment.unit as i32;
+            let mut command = deployment.step(&frame, timestamp, preview, &session.troop, &session.heroes, &session.profile.digits);
+            if command[0] == 37 {
+                command[5] = i32::from(deployment.engaged);
+            }
+            let mut values = Vec::from(command);
+            values.push(unit);
+            for &(index, rect) in &deployment.portraits {
+                values.extend([index as i32, rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32]);
+            }
+            let result = env.new_int_array(values.len() as i32).ok()?;
+            env.set_int_array_region(&result, 0, &values).ok()?;
+            return Some(result.into_raw());
+        }
         let (action, loot) = if let Some(navigation) = session.navigation.as_mut() {
             let signature = image::button_signature(&frame, session.profile.button)?;
             let next_visible = image::matching_button(&session.profile.button_model, &signature);
@@ -142,6 +226,9 @@ pub extern "system" fn Java_io_github_lootfinder_Native_step(
         } else {
             let observation = session.profile.observe(&frame, session.finder.pending.is_none())?;
             let (action, loot) = session.finder.advance(timestamp, observation);
+            if action == crate::Action::Match && !session.troop.is_empty() {
+                session.deployment = Some(Deployment::new(timestamp));
+            }
             (action as i32, loot)
         };
         let [gold, elixir, dark] = loot.unwrap_or([-1; 3]);
@@ -149,6 +236,20 @@ pub extern "system" fn Java_io_github_lootfinder_Native_step(
         env.set_int_array_region(&result, 0, &[action, gold, elixir, dark]).ok()?;
         Some(result.into_raw())
     })().unwrap_or(null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_lootfinder_Native_nextBattle(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    // The same worker owns the live session, including transitions between battles.
+    if let Some(session) = unsafe { (handle as *mut Session).as_mut() } {
+        session.finder = Finder::new(session.thresholds);
+        session.navigation = Some(Navigation::default());
+        session.deployment = None;
+    }
 }
 
 #[no_mangle]

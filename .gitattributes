@@ -1,2 +1,3 @@
 /android/gradlew text eol=lf
 /android/native/calibration/**/*.bin binary
+/android/app/src/main/assets/portraits/*.bin binary

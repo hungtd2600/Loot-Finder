@@ -25,6 +25,37 @@ const ATTACK: Patch = patch!("attack", 1781, 944, 350, 62);
 const ARMY: Patch = patch!("army", 455, 72, 316, 49);
 const SPLASH: Patch = patch!("splash", 1726, 232, 345, 316);
 const PREVIEW: Patch = patch!("preview", 79, 768, 215, 70);
+const SURRENDER: Patch = patch!("surrender", 80, 773, 211, 63);
+const END_BATTLE: Patch = patch!("end-battle", 80, 773, 211, 63);
+
+pub(crate) fn village_visible(frame: &Frame) -> bool {
+    frame.size() == CALIBRATED_SIZE && matches(frame, &BATTLE, 12) && matches(frame, &BUILD, 15)
+}
+
+pub(crate) fn battle_visible(frame: &Frame) -> bool {
+    frame.size() == CALIBRATED_SIZE &&
+        (matches(frame, &SURRENDER, 24) || matches(frame, &END_BATTLE, 24))
+}
+
+pub(crate) fn return_button(frame: &Frame) -> Option<(i32, i32)> {
+    if frame.size() != CALIBRATED_SIZE {
+        return None;
+    }
+    // Only the button is common to both battle results. Its vertical position may vary.
+    let colors = include_bytes!("../../calibration/s21-vi/return.bin");
+    (650..=994).step_by(3).filter_map(|y| {
+        for x in [1105, 1292] {
+            let [r, g, b] = frame.rgb(x, y + 12);
+            let [rr, gg, bb] = frame.rgb(x, y + 65);
+            if !(r > 185 && g > 215 && b < 175 && gg > 145 && rr < 150 && bb < 75) {
+                return None;
+            }
+        }
+        let signature = button_signature(frame, Rect { x: 1092, y, w: 219, h: 74 })?;
+        let diff: usize = signature.iter().zip(colors).map(|(a,b)| a.abs_diff(*b) as usize).sum();
+        (diff <= 12 * BUTTON_BYTES).then_some((diff, y))
+    }).min().map(|(_, y)| (1201, y as i32 + 37))
+}
 
 pub(super) fn classify(frame: &Frame, next_visible: bool) -> Screen {
     if frame.size() != CALIBRATED_SIZE {
@@ -36,7 +67,7 @@ pub(super) fn classify(frame: &Frame, next_visible: bool) -> Screen {
         Screen::Army
     } else if matches(frame, &FIND, 13) && matches(frame, &MULTIPLAYER, 13) {
         Screen::Multiplayer
-    } else if matches(frame, &BATTLE, 12) && matches(frame, &BUILD, 15) {
+    } else if village_visible(frame) {
         Screen::Village
     } else if matches(frame, &SPLASH, 19) || blank_loading_frame(frame) {
         Screen::Loading

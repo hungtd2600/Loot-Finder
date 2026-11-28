@@ -1,12 +1,13 @@
 mod screen;
+pub(crate) use screen::{battle_visible, return_button, village_visible};
 
 use crate::image::Frame;
 use screen::classify;
 
 const OPEN_TIMEOUT_MS: i64 = 45_000;
 const UNKNOWN_TIMEOUT_MS: i64 = 2_500;
-const MENU_TIMEOUT_MS: i64 = 8_000;
-const MATCHMAKING_TIMEOUT_MS: i64 = 30_000;
+const MENU_TIMEOUT_MS: i64 = 15_000;
+const MATCHMAKING_TIMEOUT_MS: i64 = 60_000;
 const ZOOM_SETTLE_MS: i64 = 1_400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

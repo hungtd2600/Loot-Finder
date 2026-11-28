@@ -2,11 +2,13 @@ mod digits;
 mod image;
 #[cfg(any(target_os = "android", test))]
 mod navigation;
+#[cfg(any(target_os = "android", test))]
+mod deployment;
 
 use image::{different_scene, stable_scene, Frame, Rect};
 
-const READ_TIMEOUT_MS: i64 = 5_000;
-const NEXT_TIMEOUT_MS: i64 = 12_000;
+const READ_TIMEOUT_MS: i64 = 8_000;
+const NEXT_TIMEOUT_MS: i64 = 25_000;
 const REQUIRED_FRAMES: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,18 +191,20 @@ mod tests {
             bot.advance(t, frame(true, 40, Some(LOOT)));
         }
         bot.advance(120, frame(false, 250, None));
-        for t in [400, 600, 800, 11_900] {
+        let deadline = 2 + NEXT_TIMEOUT_MS;
+        for t in [400, 600, 800, 12_002, deadline - 1] {
             assert_eq!(bot.advance(t, frame(true, 42, Some(LOOT))).0, Action::Wait);
         }
-        assert_eq!(bot.advance(12_002, frame(true, 42, Some(LOOT))).0, Action::ChangeUnconfirmed);
-        assert_eq!(bot.advance(13_000, frame(true, 180, Some(LOOT))).0, Action::Wait);
+        assert_eq!(bot.advance(deadline, frame(true, 42, Some(LOOT))).0, Action::ChangeUnconfirmed);
+        assert_eq!(bot.advance(deadline + 1, frame(true, 180, Some(LOOT))).0, Action::Wait);
     }
 
     #[test]
     fn exact_threshold_matches_once_and_unreadable_never_skips() {
         let mut bot = Finder::new(LIMITS);
         assert_eq!(bot.advance(0, frame(true, 50, None)).0, Action::Wait);
-        assert_eq!(bot.advance(5_000, frame(true, 50, None)).0, Action::ReadTimeout);
+        assert_eq!(bot.advance(5_000, frame(true, 50, None)).0, Action::Wait);
+        assert_eq!(bot.advance(READ_TIMEOUT_MS, frame(true, 50, None)).0, Action::ReadTimeout);
         let mut bot = Finder::new(LIMITS);
         for t in 0..2 {
             assert_eq!(bot.advance(t, frame(true, 50, Some(LIMITS))).0, Action::Wait);

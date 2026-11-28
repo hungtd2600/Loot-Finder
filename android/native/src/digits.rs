@@ -4,6 +4,8 @@ const COLUMNS: usize = 12;
 const ROWS: usize = 18;
 pub const GLYPH_BYTES: usize = COLUMNS * ROWS + 1;
 pub const RECORD_BYTES: usize = GLYPH_BYTES + 1;
+const LOOT_FOUR_ON_SNOW: &[u8; RECORD_BYTES] =
+    include_bytes!("../calibration/s21-vi/loot-four-on-snow.bin");
 
 pub fn glyphs(frame: &Frame, rect: Rect) -> Option<Vec<Vec<u8>>> {
     if !frame.contains(rect) || rect.w > 1024 || rect.h > 180 || rect.h < 8 {
@@ -21,6 +23,27 @@ pub fn glyphs(frame: &Frame, rect: Rect) -> Option<Vec<Vec<u8>>> {
             mask.push(pale || yellow);
         }
     }
+    let columns = ink_per_column(&mask, rect.w);
+    if let (Some(first), Some(end)) = (
+        columns.iter().position(|&ink| ink > 0),
+        columns.iter().rposition(|&ink| ink > 0),
+    ) {
+        let start = columns[..=end].iter().rposition(|&ink| ink == 0).map_or(0, |x| x + 1);
+        if first <= rect.h / 2 && end + 1 - start > rect.h {
+            if let Some(previous) = columns[..start].iter().rposition(|&ink| ink > 0) {
+                // A wide bright region to the right of the number can belong to the map.
+                if start - previous - 1 >= rect.h / 2 {
+                    for row in mask.chunks_exact_mut(rect.w) {
+                        row[start..].fill(false);
+                    }
+                }
+            }
+        }
+    }
+    isolate_glyphs(mask, rect)
+}
+
+fn isolate_glyphs(mut mask: Vec<bool>, rect: Rect) -> Option<Vec<Vec<u8>>> {
     let columns = ink_per_column(&mask, rect.w);
     split_glyphs(&mask, &columns, rect).or_else(|| {
         // Background specks can bridge a gap or widen a neighboring digit.
@@ -136,10 +159,47 @@ pub fn label(frame: &Frame, rect: Rect, answer: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub fn read(frame: &Frame, rect: Rect, samples: &[u8]) -> Option<i32> {
+    let glyphs = glyphs(frame, rect)?;
+    let records = samples.chunks_exact(RECORD_BYTES);
+    recognize(&glyphs, records.clone())
+        .or_else(|| recognize(&glyphs, records.chain(std::iter::once(LOOT_FOUR_ON_SNOW.as_slice()))))
+}
+
+#[cfg(any(target_os = "android", test))]
+pub fn troop_count(frame: &Frame, rect: Rect, samples: &[u8], gray: bool) -> Option<i32> {
+    if !frame.contains(rect) {
+        return None;
+    }
+    let mut mask = Vec::with_capacity(rect.w * rect.h);
+    for y in rect.y..rect.y + rect.h {
+        for x in rect.x..rect.x + rect.w {
+            let [r, g, b] = frame.rgb(x, y);
+            mask.push(r.min(g).min(b) >= if gray { 115 } else { 194 } &&
+                r.max(g).max(b) - r.min(g).min(b) <= 45);
+        }
+    }
+    let columns = ink_per_column(&mask, rect.w);
+    // Skip the multiplication sign. It is the first tall mark in the counter.
+    let start = columns.iter().position(|&ink| ink >= 2)?;
+    let gap = columns[start..].iter().position(|&ink| ink < 2)? + start;
+    if gap - start < 8 || gap - start > 24 {
+        return None;
+    }
+    for row in mask.chunks_exact_mut(rect.w) {
+        row[..=gap].fill(false);
+    }
+    let glyphs = isolate_glyphs(mask, rect)?;
+    if glyphs.len() > 3 {
+        return None;
+    }
+    recognize(&glyphs, samples.chunks_exact(RECORD_BYTES)).filter(|&count| (count == 0) == gray)
+}
+
+fn recognize<'a>(glyphs: &[Vec<u8>], samples: impl Iterator<Item = &'a [u8]> + Clone) -> Option<i32> {
     let mut value = 0i32;
-    for glyph in glyphs(frame, rect)? {
+    for glyph in glyphs {
         let mut best = [usize::MAX; 10];
-        for sample in samples.chunks_exact(RECORD_BYTES) {
+        for sample in samples.clone() {
             let digit = sample[0] as usize;
             if digit >= 10 {
                 return None;
