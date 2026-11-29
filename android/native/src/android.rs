@@ -149,7 +149,8 @@ pub extern "system" fn Java_io_github_lootfinder_Native_create(
         env.get_int_array_region(limits, 0, &mut thresholds).ok()?;
         let troop = env.convert_byte_array(&troop_bytes).ok()?;
         let heroes = env.convert_byte_array(&hero_bytes).ok()?;
-        if thresholds.iter().any(|limit| *limit < 0) || troop.len() % image::BUTTON_BYTES != 0 ||
+        if thresholds.iter().zip(crate::THRESHOLD_STEPS).any(|(&limit, step)| limit < 0 || limit % step != 0)
+            || troop.len() % image::BUTTON_BYTES != 0 ||
             (!heroes.is_empty() && heroes.len() != 4 * image::BUTTON_BYTES) {
             return None;
         }
@@ -215,7 +216,7 @@ pub extern "system" fn Java_io_github_lootfinder_Native_step(
             env.set_int_array_region(&result, 0, &values).ok()?;
             return Some(result.into_raw());
         }
-        let (action, loot) = if let Some(navigation) = session.navigation.as_mut() {
+        let (action, lower_bounds) = if let Some(navigation) = session.navigation.as_mut() {
             let signature = image::button_signature(&frame, session.profile.button)?;
             let next_visible = image::matching_button(&session.profile.button_model, &signature);
             let step = navigation.step(timestamp, &frame, next_visible);
@@ -225,13 +226,13 @@ pub extern "system" fn Java_io_github_lootfinder_Native_step(
             (step as i32, None)
         } else {
             let observation = session.profile.observe(&frame, session.finder.pending.is_none())?;
-            let (action, loot) = session.finder.advance(timestamp, observation);
+            let (action, lower_bounds) = session.finder.advance(timestamp, observation);
             if action == crate::Action::Match && !session.troop.is_empty() {
                 session.deployment = Some(Deployment::new(timestamp));
             }
-            (action as i32, loot)
+            (action as i32, lower_bounds)
         };
-        let [gold, elixir, dark] = loot.unwrap_or([-1; 3]);
+        let [gold, elixir, dark] = lower_bounds.unwrap_or([-1; 3]);
         let result = env.new_int_array(4).ok()?;
         env.set_int_array_region(&result, 0, &[action, gold, elixir, dark]).ok()?;
         Some(result.into_raw())

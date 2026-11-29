@@ -6,17 +6,18 @@ APK ARM64 chạy trực tiếp trên điện thoại và đọc Gold, Elixir, Da
 
 1. Bật **Loot Finder** trong cài đặt trợ năng. Với đội hình tự thả quân, chọn **Đủ số trận đã đặt** hoặc **Đến khi bấm Dừng**. Bấm **Bắt đầu tìm**, xác nhận đội hình và đồng ý chia sẻ toàn màn hình.
 2. App tự mở Clash of Clans. Nếu đang ở làng chính, app chụm hai ngón một lần để thu nhỏ rồi bấm **Chiến đấu → Tìm trận đấu → Tấn công**. Nếu game mở ở một màn đã nhận ra giữa luồng, app tiếp tục ở bước đó.
-3. Khi thấy màn xem nhà đối thủ có nút **Tiếp theo**, app đọc ba số. Nếu kẹt khi chuyển màn, app tạm dừng và báo tên nút đã bấm trong thông báo. Nếu gặp màn lạ, app tạm dừng để bạn kiểm tra.
+3. Khi thấy màn xem nhà đối thủ có nút **Tiếp theo**, app đếm chữ số và nhận diện chữ số đầu của từng tài nguyên. Nếu kẹt khi chuyển màn, app tạm dừng và báo tên nút đã bấm trong thông báo. Nếu gặp màn lạ, app tạm dừng để bạn kiểm tra.
 
 Bạn có thể bấm **Dừng** trong thông báo. Khi bắt đầu phiên mới, Android sẽ hỏi quyền chia sẻ lại.
 
-Nhập ngưỡng **Vàng**, **Tiên dược** và **Hắc tiên dược** trên màn hình chính. Loot Finder lưu bộ ngưỡng dùng gần nhất khi bắt đầu phiên.
+Nhập ngưỡng **Vàng** và **Tiên dược** theo bội số của 100.000, **Hắc tiên dược** theo bội số của 1.000. Có thể nhập 0. Loot Finder lưu bộ ngưỡng dùng gần nhất khi bắt đầu phiên.
 
 | Kết quả | Ứng dụng |
 | --- | --- |
-| Cả ba tài nguyên đạt ngưỡng đã đặt | Rung ngắn. Nếu đã chọn mẫu **Quân chính**, app chuẩn bị thả quân. Khi chọn **Thả quân thủ công**, app dừng ở nhà đang xem. |
-| Đọc chắc cả ba số và có số dưới ngưỡng | Bấm Next một lần và chờ đến khi xác nhận nhà đã đổi. |
-| Hết 8 giây đọc số hoặc hết 25 giây kể từ quyết định bấm **Tiếp theo** mà chưa xác nhận nhà mới | Tạm dừng để bạn kiểm tra màn hình. |
+| Giá trị nhỏ nhất suy ra của cả ba tài nguyên đều đạt ngưỡng | Nếu đã chọn mẫu **Quân chính**, app chuẩn bị thả quân. Khi chọn **Thả quân thủ công**, app dừng ở nhà đang xem. |
+| Giá trị nhỏ nhất suy ra của ít nhất một dòng thấp hơn ngưỡng | Bấm **Tiếp theo** một lần và chờ xác nhận nhà đã đổi. Ví dụ, 7 chữ số bắt đầu bằng `1` bảo đảm ít nhất 1.000.000. Nếu ngưỡng là 1.200.000, app bỏ qua nhà. |
+| Hết 8 giây vẫn chưa đọc chắc, nhưng màn xem nhà và nút **Tiếp theo** hiện ổn định | Bấm **Tiếp theo** một lần để tìm tiếp. |
+| Chưa xác nhận được màn xem nhà sau 8 giây hoặc chưa xác nhận nhà mới sau 25 giây | Tạm dừng để bạn kiểm tra màn hình. |
 
 App chờ tối đa 45 giây để game xuất hiện ở chế độ ngang, 15 giây cho mỗi lần chuyển màn sau **Chiến đấu** hoặc **Tìm trận đấu**, và 60 giây để thấy nhà đầu tiên sau **Tấn công**. Khi nhận ra màn kế tiếp, app tiếp tục ngay.
 

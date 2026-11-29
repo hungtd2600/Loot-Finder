@@ -8,6 +8,10 @@ const LOOT_FOUR_ON_SNOW: &[u8; RECORD_BYTES] =
     include_bytes!("../calibration/s21-vi/loot-four-on-snow.bin");
 
 pub fn glyphs(frame: &Frame, rect: Rect) -> Option<Vec<Vec<u8>>> {
+    isolate_glyphs(loot_mask(frame, rect)?, rect)
+}
+
+fn loot_mask(frame: &Frame, rect: Rect) -> Option<Vec<bool>> {
     if !frame.contains(rect) || rect.w > 1024 || rect.h > 180 || rect.h < 8 {
         return None;
     }
@@ -40,16 +44,22 @@ pub fn glyphs(frame: &Frame, rect: Rect) -> Option<Vec<Vec<u8>>> {
             }
         }
     }
-    isolate_glyphs(mask, rect)
+    Some(mask)
 }
 
-fn isolate_glyphs(mut mask: Vec<bool>, rect: Rect) -> Option<Vec<Vec<u8>>> {
+fn isolate_glyphs(mask: Vec<bool>, rect: Rect) -> Option<Vec<Vec<u8>>> {
+    let (mask, bounds) = segment(mask, rect)?;
+    Some(bounds.into_iter().map(|digit| normalize(&mask, rect.w, digit)).collect())
+}
+
+fn segment(mut mask: Vec<bool>, rect: Rect) -> Option<(Vec<bool>, Vec<Rect>)> {
     let columns = ink_per_column(&mask, rect.w);
-    split_glyphs(&mask, &columns, rect).or_else(|| {
+    let bounds = split_glyphs(&mask, &columns, rect).or_else(|| {
         // Background specks can bridge a gap or widen a neighboring digit.
         remove_short_components(&mut mask, rect);
         split_glyphs(&mask, &ink_per_column(&mask, rect.w), rect)
-    })
+    })?;
+    Some((mask, bounds))
 }
 
 fn ink_per_column(mask: &[bool], width: usize) -> Vec<usize> {
@@ -99,7 +109,7 @@ fn remove_short_components(mask: &mut [bool], rect: Rect) {
     }
 }
 
-fn split_glyphs(mask: &[bool], columns: &[usize], rect: Rect) -> Option<Vec<Vec<u8>>> {
+fn split_glyphs(mask: &[bool], columns: &[usize], rect: Rect) -> Option<Vec<Rect>> {
     let mut results = Vec::new();
     let mut x = 0;
     while x < rect.w {
@@ -131,18 +141,22 @@ fn split_glyphs(mask: &[bool], columns: &[usize], rect: Rect) -> Option<Vec<Vec<
         if height < rect.h * 2 / 5 || width > height || ink < height || results.len() >= 9 {
             return None;
         }
-        let mut normalized = Vec::with_capacity(GLYPH_BYTES);
-        normalized.push((width * 120 / height) as u8);
-        for v in 0..ROWS {
-            for u in 0..COLUMNS {
-                let y = top + (2 * v + 1) * height / (2 * ROWS);
-                let x = start + (2 * u + 1) * width / (2 * COLUMNS);
-                normalized.push(u8::from(mask[y * rect.w + x]));
-            }
-        }
-        results.push(normalized);
+        results.push(Rect { x: start, y: top, w: width, h: height });
     }
     (!results.is_empty()).then_some(results)
+}
+
+fn normalize(mask: &[bool], stride: usize, digit: Rect) -> Vec<u8> {
+    let mut normalized = Vec::with_capacity(GLYPH_BYTES);
+    normalized.push((digit.w * 120 / digit.h) as u8);
+    for v in 0..ROWS {
+        for u in 0..COLUMNS {
+            let y = digit.y + (2 * v + 1) * digit.h / (2 * ROWS);
+            let x = digit.x + (2 * u + 1) * digit.w / (2 * COLUMNS);
+            normalized.push(u8::from(mask[y * stride + x]));
+        }
+    }
+    normalized
 }
 
 pub fn label(frame: &Frame, rect: Rect, answer: &[u8]) -> Option<Vec<u8>> {
@@ -158,11 +172,20 @@ pub fn label(frame: &Frame, rect: Rect, answer: &[u8]) -> Option<Vec<u8>> {
     Some(records)
 }
 
-pub fn read(frame: &Frame, rect: Rect, samples: &[u8]) -> Option<i32> {
-    let glyphs = glyphs(frame, rect)?;
+pub fn loot_lower_bound(frame: &Frame, rect: Rect, samples: &[u8]) -> Option<i32> {
+    let (mask, bounds) = segment(loot_mask(frame, rect)?, rect)?;
+    let leading = [normalize(&mask, rect.w, *bounds.first()?)];
     let records = samples.chunks_exact(RECORD_BYTES);
-    recognize(&glyphs, records.clone())
-        .or_else(|| recognize(&glyphs, records.chain(std::iter::once(LOOT_FOUR_ON_SNOW.as_slice()))))
+    let digit = recognize(&leading, records.clone())
+        .or_else(|| recognize(&leading, records.chain(std::iter::once(LOOT_FOUR_ON_SNOW.as_slice()))))?;
+    minimum_value(digit, bounds.len())
+}
+
+fn minimum_value(digit: i32, count: usize) -> Option<i32> {
+    if digit == 0 && count > 1 {
+        return None;
+    }
+    Some(digit * 10_i32.pow((count - 1) as u32))
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -222,6 +245,16 @@ fn recognize<'a>(glyphs: &[Vec<u8>], samples: impl Iterator<Item = &'a [u8]> + C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leading_digit_and_length_determine_the_lower_bound() {
+        assert_eq!(minimum_value(9, 6), Some(900_000));
+        assert_eq!(minimum_value(1, 7), Some(1_000_000));
+        assert_eq!(minimum_value(2, 7), Some(2_000_000));
+        assert_eq!(minimum_value(1, 5), Some(10_000));
+        assert_eq!(minimum_value(0, 1), Some(0));
+        assert_eq!(minimum_value(0, 2), None);
+    }
 
     #[test]
     fn short_background_component_does_not_merge_two_digits() {

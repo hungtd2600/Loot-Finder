@@ -20,9 +20,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.SystemClock
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.util.Log
 import android.view.Display
 
@@ -231,18 +228,19 @@ class ProjectionService : Service() {
             } ?: return
             if (!accepting) return
             val unit = result.getOrNull(6)?.let(unitNames::getOrNull).orEmpty()
-            val loot = "Gold %,d · Elixir %,d · Dark %,d".format(result[1], result[2], result[3])
             when (result[0]) {
-                1 -> tap(profile, "Tiếp theo", profile.next.exactCenterX(), profile.next.exactCenterY(), loot)
+                1 -> tap(profile, "Tiếp theo", profile.next.exactCenterX(), profile.next.exactCenterY(),
+                    "Chưa xác nhận đủ tài nguyên. Đang chuyển nhà.")
                 2 -> {
                     if (!GestureService.inGame) return finish("Game đã rời màn hình trong lúc nhận diện.")
-                    vibrate()
-                    if (troops.isEmpty()) finish("Đã tìm được nhà đạt ngưỡng. $loot")
-                    else publish("Đã tìm được nhà đạt ngưỡng. Đang chuẩn bị thả ${troops.first()}.")
+                    if (troops.isEmpty()) {
+                        val loot = "Vàng ≥ %,d · Tiên dược ≥ %,d · Hắc tiên dược ≥ %,d"
+                            .format(result[1], result[2], result[3])
+                        finish("Đã tìm được nhà đạt ngưỡng. $loot")
+                    } else publish("Đã tìm được nhà đạt ngưỡng. Đang chuẩn bị thả ${troops.first()}.")
                 }
                 3 -> finish("Tạm dừng vì chưa xác nhận đã sang nhà mới. Hãy kiểm tra trong game.")
-                4 -> finish("Tạm dừng vì chưa đọc chắc cả ba số. Hãy kiểm tra ảnh hiệu chỉnh.")
-                5 -> finish("Chưa thấy nút Tiếp theo. Hãy mở màn hình xem nhà đối thủ rồi thử lại.")
+                5 -> finish("Chưa xác nhận được màn xem nhà và nút Tiếp theo. Hãy kiểm tra trong game.")
                 6 -> publish("Đã xác nhận sang nhà mới. Đang đọc tài nguyên.")
                 7 -> gesture(profile, "Thu nhỏ", "Đang thu nhỏ bản đồ.") { valid, done ->
                     GestureService.pinch(profile.width, profile.height, valid, done)
@@ -445,16 +443,6 @@ class ProjectionService : Service() {
             builder.addAction(Notification.Action.Builder(null, "Dừng", stop).build())
         }
         return builder.build()
-    }
-
-    @Suppress("DEPRECATION")
-    private fun vibrate() {
-        val vibrator = if (Build.VERSION.SDK_INT >= 31) {
-            getSystemService(VibratorManager::class.java).defaultVibrator
-        } else {
-            getSystemService(Vibrator::class.java)
-        }
-        if (vibrator.hasVibrator()) vibrator.vibrate(VibrationEffect.createOneShot(160, VibrationEffect.DEFAULT_AMPLITUDE))
     }
 
     override fun onDestroy() {

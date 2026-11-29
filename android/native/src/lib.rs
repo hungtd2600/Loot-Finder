@@ -10,6 +10,7 @@ use image::{different_scene, stable_scene, Frame, Rect};
 const READ_TIMEOUT_MS: i64 = 8_000;
 const NEXT_TIMEOUT_MS: i64 = 25_000;
 const REQUIRED_FRAMES: u8 = 3;
+const THRESHOLD_STEPS: [i32; 3] = [100_000, 100_000, 1_000];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -17,7 +18,6 @@ enum Action {
     Next = 1,
     Match = 2,
     ChangeUnconfirmed = 3,
-    ReadTimeout = 4,
     PreviewTimeout = 5,
     BaseChanged = 6,
 }
@@ -25,13 +25,14 @@ enum Action {
 struct Observation {
     next_visible: bool,
     scene: Vec<u8>,
-    loot: Option<[i32; 3]>,
+    lower_bounds: [Option<i32>; 3],
 }
 
 struct Sample {
     scene: Vec<u8>,
-    loot: Option<[i32; 3]>,
-    count: u8,
+    lower_bounds: [Option<i32>; 3],
+    scene_count: u8,
+    bounds_count: u8,
 }
 
 #[derive(Default)]
@@ -40,15 +41,21 @@ struct Stable {
 }
 
 impl Stable {
-    fn update(&mut self, scene: Vec<u8>, loot: Option<[i32; 3]>) -> u8 {
+    fn update(&mut self, scene: &[u8], lower_bounds: [Option<i32>; 3]) -> (u8, u8) {
         if let Some(sample) = self.sample.as_mut() {
-            if sample.loot == loot && stable_scene(&sample.scene, &scene) {
-                sample.count = sample.count.saturating_add(1);
-                return sample.count;
+            if stable_scene(&sample.scene, scene) {
+                sample.scene_count = sample.scene_count.saturating_add(1);
+                if sample.lower_bounds == lower_bounds {
+                    sample.bounds_count = sample.bounds_count.saturating_add(1);
+                } else {
+                    sample.lower_bounds = lower_bounds;
+                    sample.bounds_count = 1;
+                }
+                return (sample.scene_count, sample.bounds_count);
             }
         }
-        self.sample = Some(Sample { scene, loot, count: 1 });
-        1
+        self.sample = Some(Sample { scene: scene.to_vec(), lower_bounds, scene_count: 1, bounds_count: 1 });
+        (1, 1)
     }
 }
 
@@ -90,7 +97,7 @@ impl Finder {
                 pending.stable = Stable::default();
                 return (Action::Wait, None);
             }
-            if pending.stable.update(obs.scene, None) < REQUIRED_FRAMES {
+            if pending.stable.update(&obs.scene, [None; 3]).0 < REQUIRED_FRAMES {
                 return (Action::Wait, None);
             }
             self.pending = None;
@@ -100,20 +107,27 @@ impl Finder {
         }
 
         let deadline = *self.deadline.get_or_insert(at + READ_TIMEOUT_MS);
-        if at >= deadline {
-            self.stopped = true;
-            return (if obs.next_visible { Action::ReadTimeout } else { Action::PreviewTimeout }, None);
-        }
-        let Some(loot) = obs.loot.filter(|_| obs.next_visible) else {
+        let (scene_count, bounds_count) = if obs.next_visible {
+            self.stable.update(&obs.scene, obs.lower_bounds)
+        } else {
             self.stable = Stable::default();
-            return (Action::Wait, None);
+            (0, 0)
         };
-        if self.stable.update(obs.scene.clone(), Some(loot)) < REQUIRED_FRAMES {
-            return (Action::Wait, None);
-        }
-        if loot.iter().zip(self.thresholds).all(|(value, limit)| *value >= limit) {
+        if bounds_count >= REQUIRED_FRAMES && obs.lower_bounds.iter().zip(self.thresholds)
+            .all(|(bound, limit)| bound.is_some_and(|minimum| minimum >= limit)) {
             self.stopped = true;
-            return (Action::Match, Some(loot));
+            return (Action::Match, Some(obs.lower_bounds.map(|bound| bound.unwrap_or(-1))));
+        }
+        let can_skip = bounds_count >= REQUIRED_FRAMES && obs.lower_bounds.iter().zip(self.thresholds)
+            .any(|(bound, limit)| bound.is_some_and(|minimum| minimum < limit));
+        if !can_skip {
+            if at < deadline {
+                return (Action::Wait, None);
+            }
+            if scene_count < REQUIRED_FRAMES {
+                self.stopped = true;
+                return (Action::PreviewTimeout, None);
+            }
         }
         self.pending = Some(PendingNext {
             deadline: at + NEXT_TIMEOUT_MS,
@@ -121,7 +135,7 @@ impl Finder {
             saw_transition: false,
             stable: Stable::default(),
         });
-        (Action::Next, Some(loot))
+        (Action::Next, None)
     }
 }
 
@@ -137,14 +151,13 @@ impl Profile {
     fn observe(&self, frame: &Frame, read_loot: bool) -> Option<Observation> {
         let next = image::button_signature(frame, self.button)?;
         let next_visible = image::matching_button(&self.button_model, &next);
-        let loot = if next_visible && read_loot {
-            let [gold, elixir, dark] = self.loot.map(|rect| digits::read(frame, rect, &self.digits));
-            gold.zip(elixir).zip(dark).map(|((g, e), d)| [g, e, d])
+        let lower_bounds = if next_visible && read_loot {
+            self.loot.map(|rect| digits::loot_lower_bound(frame, rect, &self.digits))
         } else {
-            None
+            [None; 3]
         };
         let scene = image::scene_signature(frame, self.scene)?;
-        Some(Observation { next_visible, scene, loot })
+        Some(Observation { next_visible, scene, lower_bounds })
     }
 }
 
@@ -156,10 +169,14 @@ mod tests {
     use super::*;
 
     const LIMITS: [i32; 3] = [1_000_000, 1_000_000, 10_000];
-    const LOOT: [i32; 3] = [999_999, 1_000_000, 10_000];
+    const LOOT: [i32; 3] = [900_000, 1_000_000, 10_000];
 
     fn frame(next_visible: bool, color: u8, loot: Option<[i32; 3]>) -> Observation {
-        Observation { next_visible, scene: vec![color; image::SCENE_BYTES], loot }
+        Observation {
+            next_visible,
+            scene: vec![color; image::SCENE_BYTES],
+            lower_bounds: loot.map_or([None; 3], |values| values.map(Some)),
+        }
     }
 
     #[test]
@@ -200,16 +217,36 @@ mod tests {
     }
 
     #[test]
-    fn exact_threshold_matches_once_and_unreadable_never_skips() {
+    fn unreadable_loot_skips_once_after_stable_preview_times_out() {
         let mut bot = Finder::new(LIMITS);
         assert_eq!(bot.advance(0, frame(true, 50, None)).0, Action::Wait);
         assert_eq!(bot.advance(5_000, frame(true, 50, None)).0, Action::Wait);
-        assert_eq!(bot.advance(READ_TIMEOUT_MS, frame(true, 50, None)).0, Action::ReadTimeout);
+        assert_eq!(bot.advance(READ_TIMEOUT_MS, frame(true, 50, None)).0, Action::Next);
+        assert_eq!(bot.advance(READ_TIMEOUT_MS + 1, frame(true, 50, None)).0, Action::Wait);
+    }
+
+    #[test]
+    fn hidden_or_unstable_next_pauses_at_read_deadline() {
+        for last_frame_visible in [false, true] {
+            let mut bot = Finder::new(LIMITS);
+            bot.advance(0, frame(true, 50, None));
+            bot.advance(5_000, frame(false, 50, None));
+            assert_eq!(bot.advance(READ_TIMEOUT_MS, frame(last_frame_visible, 50, None)).0, Action::PreviewTimeout);
+        }
+    }
+
+    #[test]
+    fn exact_threshold_matches_once_and_higher_threshold_skips() {
         let mut bot = Finder::new(LIMITS);
         for t in 0..2 {
             assert_eq!(bot.advance(t, frame(true, 50, Some(LIMITS))).0, Action::Wait);
         }
-        assert_eq!(bot.advance(2, frame(true, 50, Some(LIMITS))).0, Action::Match);
+        assert_eq!(bot.advance(2, frame(true, 50, Some(LIMITS))), (Action::Match, Some(LIMITS)));
         assert_eq!(bot.advance(3, frame(true, 50, Some(LIMITS))).0, Action::Wait);
+        let mut bot = Finder::new([1_200_000, LIMITS[1], LIMITS[2]]);
+        for t in 0..2 {
+            assert_eq!(bot.advance(t, frame(true, 50, Some(LIMITS))).0, Action::Wait);
+        }
+        assert_eq!(bot.advance(2, frame(true, 50, Some(LIMITS))).0, Action::Next);
     }
 }

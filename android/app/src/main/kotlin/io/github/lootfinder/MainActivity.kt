@@ -188,6 +188,13 @@ class MainActivity : Activity() {
                         input.requestFocus()
                         return@button
                     }
+                    val step = if (index == 2) 1_000 else 100_000
+                    if (value % step != 0) {
+                        val stepLabel = if (step == 1_000) "1.000" else "100.000"
+                        input.error = "Nhập số chia hết cho $stepLabel"
+                        input.requestFocus()
+                        return@button
+                    }
                     values[index] = value
                 }
                 keepEdits()
