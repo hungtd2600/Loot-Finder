@@ -9,34 +9,175 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 
 class GestureService : AccessibilityService() {
+    private var sampleButton: android.view.View? = null
     override fun onServiceConnected() {
         active = this
+        main.postDelayed({
+            val session=getSharedPreferences("script_session",MODE_PRIVATE)
+            if(session.getBoolean("running",false) && ScriptRunner.current==null) {
+                runCatching {
+                    val config=ScriptConfig(this,requireNotNull(session.getString("profile",null)))
+                    if(config.missing().isEmpty()) ScriptRunner.start(this,config,session.getInt("limit",1),
+                        session.getString("limits","")!!.split(',').map(String::toInt).toIntArray(),true)
+                }.onFailure {android.util.Log.e("LootScript","Không khôi phục được phiên",it)}
+            }
+        },1500)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        ScriptRunner.current?.stop("Trợ năng ngắt; đã lưu phiên chờ tiếp tục.",resumable=true)
+        removeSampleButton()
         if (active === this) {
             active = null
         }
         super.onDestroy()
     }
 
-    private fun isGameWindow(): Boolean {
+    private fun removeSampleButton() {
+        val button = sampleButton ?: return
+        sampleButton = null
+        getSystemService(android.view.WindowManager::class.java).removeViewImmediate(button)
+    }
+
+    private fun foregroundPackage(): String? {
         // The previous window-state event can arrive before the focused window has changed.
         val focused = windows.firstOrNull { it.isFocused }
         val root = if (focused != null) focused.root else rootInActiveWindow
-        return root?.packageName?.toString() == GAME
+        return root?.packageName?.toString()
     }
+    private fun isGameWindow() = foregroundPackage()==GAME
 
     companion object {
         const val GAME = "com.supercell.clashofclans"
         private val main = Handler(Looper.getMainLooper())
         @Volatile private var active: GestureService? = null
         val inGame: Boolean get() = active?.isGameWindow() == true
+        val inTool: Boolean get() = active?.foregroundPackage()=="io.github.lootfinder"
 
+        @Volatile var toolVisible=false
         val connected: Boolean get() = active != null
+
+        val reloadMessage: String? get() {
+            val root=active?.rootInActiveWindow ?: return null
+            if(root.packageName?.toString()!=GAME) return null
+            val reload=listOf("Tải lại trò chơi","Reload","Reload game").any {label ->
+                root.findAccessibilityNodeInfosByText(label).any {
+                    it.text?.toString()?.equals(label,ignoreCase=true)==true && it.className?.toString()?.contains("Button")==true
+                }
+            }
+            if(!reload) return null
+            return listOf("không hoạt động","ngắt kết nối","mất kết nối","Disconnected","Connection lost")
+                .firstNotNullOfOrNull {text -> root.findAccessibilityNodeInfosByText(text).firstOrNull()?.text?.toString()}
+                ?: "Game yêu cầu tải lại"
+        }
+
+        fun home(valid: () -> Boolean = {true}) { main.post { if(valid()) active?.performGlobalAction(GLOBAL_ACTION_HOME) } }
+
+        /** Public Android settings UI; no root, ADB or hidden process-kill API. */
+        fun closeGame(valid: () -> Boolean, done: (Boolean) -> Unit) {
+            main.post {
+                if(!valid()) return@post done(false)
+                val service=active ?: return@post done(false)
+                service.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:$GAME")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                var clicked=false
+                val deadline=SystemClock.uptimeMillis()+8000
+                fun click(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
+                    var current: android.view.accessibility.AccessibilityNodeInfo?=node
+                    repeat(5) {
+                        val target=current ?: return false
+                        if(target.isEnabled && target.isClickable) return target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                        current=target.parent
+                    }
+                    return false
+                }
+                fun poll() {
+                    if(!valid()) {done(false);return}
+                    val root=service.rootInActiveWindow
+                    val settings=root?.packageName?.toString()?.contains("settings")==true
+                    if(settings) {
+                        val labels=if(clicked) listOf("OK","Buộc dừng","Force stop") else listOf("Buộc dừng","Force stop")
+                        val nodes=labels.flatMap {root.findAccessibilityNodeInfosByText(it)}
+                        if(!clicked) {
+                            val target=nodes.firstOrNull {it.isEnabled}
+                            if(target==null && nodes.isNotEmpty()) {home(valid);done(true);return}
+                            if(target!=null && click(target)) clicked=true
+                        } else {
+                            val confirm=nodes.firstOrNull {it.text?.toString()?.equals("OK",ignoreCase=true)==true}
+                            if(confirm!=null && click(confirm)) {main.postDelayed({home(valid);done(true)},500);return}
+                            if(nodes.isNotEmpty() && nodes.none {it.isEnabled}) {home(valid);done(true);return}
+                        }
+                    }
+                    if(SystemClock.uptimeMillis()>=deadline) {home(valid);done(false)} else main.postDelayed({poll()},400)
+                }
+                main.postDelayed({poll()},700)
+            }
+        }
+
+        fun snapshot(done: (android.graphics.Bitmap?, String?) -> Unit) {
+            main.post {
+                val service = active
+                if (service == null || android.os.Build.VERSION.SDK_INT < 30) {
+                    done(null, "Cần Android 11+ và dịch vụ trợ năng"); return@post
+                }
+                PopupReplay.showPending(service)
+                service.takeScreenshot(android.view.Display.DEFAULT_DISPLAY, service.mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(result: ScreenshotResult) {
+                            val buffer = result.hardwareBuffer
+                            try {
+                                val hardware = android.graphics.Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                                val bitmap = hardware?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                                hardware?.recycle()
+                                done(bitmap, if (bitmap == null) "Ảnh trống" else null)
+                            } finally { buffer.close() }
+                        }
+                        override fun onFailure(errorCode: Int) { done(null, "Android screenshot error $errorCode") }
+                    })
+            }
+        }
+
+        fun sampleButton(capture: () -> Unit, failed: () -> Unit, label: String = "Lấy mẫu") {
+            main.post {
+                val service = active ?: return@post failed()
+                try {
+                    service.removeSampleButton()
+                    val button = android.widget.Button(service).apply {
+                        text = label
+                        setOnClickListener {
+                            isEnabled = false
+                            service.removeSampleButton()
+                            capture()
+                        }
+                    }
+                    val params = android.view.WindowManager.LayoutParams(
+                        -2, -2, android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                        android.graphics.PixelFormat.TRANSLUCENT,
+                    ).apply { gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL }
+                    service.getSystemService(android.view.WindowManager::class.java).addView(button, params)
+                    service.sampleButton = button
+                } catch (_: RuntimeException) {
+                    failed()
+                }
+            }
+        }
+
+        fun hideSampleButton() { main.post { active?.removeSampleButton() } }
+
+        fun openSample(imageId: String) {
+            main.post {
+                val service = active ?: return@post
+                runCatching {
+                    service.startActivity(android.content.Intent(service, ScriptActivity::class.java)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra("image", imageId))
+                }
+            }
+        }
 
         fun tap(x: Float, y: Float, valid: () -> Boolean, done: (Boolean) -> Unit) {
             val path = Path().apply { moveTo(x, y) }
@@ -71,6 +212,15 @@ class GestureService : AccessibilityService() {
                     .addStroke(GestureDescription.StrokeDescription(path, 0, 450)).build(), valid, done)
                 return
             }
+            holdAndDrag(x,y,toX,toY,1650,valid,done)
+        }
+
+        fun holdAndDrag(
+            x: Float, y: Float, toX: Float, toY: Float, durationMs: Int,
+            valid: () -> Boolean, done: (Boolean) -> Unit,
+        ) {
+            require(durationMs in 350..10000)
+            val path = Path().apply { moveTo(x, y); lineTo(toX, toY) }
             val startedAt = SystemClock.uptimeMillis()
             val press = GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0, 650, true)
             dispatch(GestureDescription.Builder().addStroke(press).build(), valid) { completed ->
@@ -82,7 +232,7 @@ class GestureService : AccessibilityService() {
                         if (!valid()) {
                             done(false)
                         } else {
-                            val drag = press.continueStroke(path, 0, 1650, false)
+                            val drag = press.continueStroke(path, 0, durationMs.toLong(), false)
                             dispatch(GestureDescription.Builder().addStroke(drag).build(), valid, done)
                         }
                     }, startedAt + 650)
@@ -98,8 +248,8 @@ class GestureService : AccessibilityService() {
                     return@post
                 }
                 val dispatched = service.dispatchGesture(gesture, object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) = done(true)
-                    override fun onCancelled(gestureDescription: GestureDescription?) = done(false)
+                    override fun onCompleted(gestureDescription: GestureDescription?) = GestureCallbacks.deliver(service,done,true)
+                    override fun onCancelled(gestureDescription: GestureDescription?) = GestureCallbacks.deliver(service,done,false)
                 }, main)
                 if (!dispatched) done(false)
             }

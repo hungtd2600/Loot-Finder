@@ -1,8 +1,10 @@
-use crate::{digits, image, Finder, Frame, Profile, Rect};
-use crate::navigation::{Navigation, Step};
-use crate::deployment::{self, Deployment};
+use crate::{digits, image, Frame, Rect};
+use crate::image::Mapping;
+
+const DIGIT_SAMPLES: &[u8] = include_bytes!("../calibration/s21-vi/loot-digits.bin");
+use crate::cards;
 use jni::objects::{JByteArray, JByteBuffer, JClass, JIntArray};
-use jni::sys::{jbyteArray, jint, jintArray, jlong};
+use jni::sys::{jbyteArray, jint, jintArray};
 use jni::JNIEnv;
 use std::ptr::null_mut;
 
@@ -15,17 +17,7 @@ pub extern "system" fn Java_io_github_lootfinder_Native_samePortrait(
     hero: jni::sys::jboolean,
 ) -> jni::sys::jboolean {
     env.convert_byte_array(&model).ok().zip(env.convert_byte_array(&sample).ok())
-        .is_some_and(|(model, sample)| deployment::same_portrait(&model, &sample, hero != 0)) as jni::sys::jboolean
-}
-
-struct Session {
-    finder: Finder,
-    thresholds: [i32; 3],
-    profile: Profile,
-    navigation: Option<Navigation>,
-    troop: Vec<u8>,
-    heroes: Vec<u8>,
-    deployment: Option<Deployment>,
+        .is_some_and(|(model, sample)| cards::same_portrait(&model, &sample, hero != 0)) as jni::sys::jboolean
 }
 
 fn rects<const N: usize>(env: &JNIEnv, array: &JIntArray) -> Option<[Rect; N]> {
@@ -108,12 +100,78 @@ pub extern "system" fn Java_io_github_lootfinder_Native_troopBounds(
     stride: jint,
     x: jint,
     y: jint,
+    card_bounds: JIntArray,
 ) -> jintArray {
     (|| {
         let frame = frame(&env, &rgba, width, height, stride)?;
-        let rect = deployment::bounds_at(&frame, x.try_into().ok()?, y.try_into().ok()?)?;
+        let [area] = rects(&env, &card_bounds)?;
+        let rect = if let Some(mapping) = Mapping::cards(&frame, area) {
+            let (x, y) = mapping.from_source(x, y);
+            mapping.rect_to_source(cards::bounds_at(&mapping.view(&frame), x, y)?)
+        } else if frame.size() == (2400, 1080) {
+            cards::bounds_at(&frame, x.try_into().ok()?, y.try_into().ok()?)?
+        } else {
+            return None;
+        };
         let result = env.new_int_array(4).ok()?;
         env.set_int_array_region(&result, 0, &[rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32]).ok()?;
+        Some(result.into_raw())
+    })().unwrap_or(null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_lootfinder_Native_refineCard(
+    env: JNIEnv,
+    _class: JClass,
+    rgba: JByteBuffer,
+    width: jint,
+    height: jint,
+    stride: jint,
+    bounds: JIntArray,
+) -> jintArray {
+    (|| {
+        let frame = frame(&env, &rgba, width, height, stride)?;
+        let [rough] = rects(&env, &bounds)?;
+        let card = cards::refine_card(&frame, rough)?;
+        let result = env.new_int_array(4).ok()?;
+        env.set_int_array_region(&result, 0, &[card.x as i32, card.y as i32, card.w as i32, card.h as i32]).ok()?;
+        Some(result.into_raw())
+    })().unwrap_or(null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_lootfinder_Native_findSample(
+    env: JNIEnv,
+    _class: JClass,
+    rgba: JByteBuffer,
+    width: jint,
+    height: jint,
+    stride: jint,
+    bounds: JIntArray,
+    card_bounds: JIntArray,
+    signature: JByteArray,
+    kind: jint,
+) -> jintArray {
+    (|| {
+        let frame = frame(&env, &rgba, width, height, stride)?;
+        let [area] = rects(&env, &bounds)?;
+        let model = env.convert_byte_array(&signature).ok()?;
+        if model.len() != image::BUTTON_BYTES {
+            return None;
+        }
+        let found = match kind {
+            0 => crate::screens::matches_marker(&frame, area, &model).then_some(area)?,
+            1 => image::matching_button(&model, &image::button_signature(&frame, area)?).then_some(area)?,
+            2 => crate::screens::find_return_area(&frame, area, &model)?,
+            _ => {
+                let [card] = rects(&env, &card_bounds)?;
+                let mapping = Mapping::cards(&frame, card)?;
+                let (near_x, _) = mapping.from_source(area.x as i32, area.y as i32);
+                mapping.rect_to_source(cards::calibration_card(&mapping.view(&frame), kind, &model, near_x)?)
+            }
+        };
+        let result = env.new_int_array(4).ok()?;
+        env.set_int_array_region(&result, 0, &[found.x as i32, found.y as i32, found.w as i32, found.h as i32]).ok()?;
         Some(result.into_raw())
     })().unwrap_or(null_mut())
 }
@@ -125,142 +183,69 @@ pub extern "system" fn Java_io_github_lootfinder_Native_defaultHero(
     index: jint,
 ) -> jbyteArray {
     (|| {
-        let model = deployment::DEFAULT_HEROES.get(usize::try_from(index).ok()?)?;
+        let model = cards::DEFAULT_HEROES.get(usize::try_from(index).ok()?)?;
         Some(env.byte_array_from_slice(*model).ok()?.into_raw())
     })().unwrap_or(null_mut())
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_lootfinder_Native_create(
-    env: JNIEnv,
-    _class: JClass,
-    bounds: JIntArray,
-    button_bytes: JByteArray,
-    digit_bytes: JByteArray,
-    limits: JIntArray,
-    troop_bytes: JByteArray,
-    hero_bytes: JByteArray,
-) -> jlong {
+pub extern "system" fn Java_io_github_lootfinder_Native_sceneSignature(
+    env: JNIEnv, _class: JClass, rgba: JByteBuffer, width: jint, height: jint, stride: jint, bounds: JIntArray,
+) -> jbyteArray {
     (|| {
-        let [gold, elixir, dark, button, scene] = rects(&env, &bounds)?;
-        let button_model = env.convert_byte_array(&button_bytes).ok()?;
-        let digits = env.convert_byte_array(&digit_bytes).ok()?;
-        let mut thresholds = [0; 3];
-        env.get_int_array_region(limits, 0, &mut thresholds).ok()?;
-        let troop = env.convert_byte_array(&troop_bytes).ok()?;
-        let heroes = env.convert_byte_array(&hero_bytes).ok()?;
-        if thresholds.iter().zip(crate::THRESHOLD_STEPS).any(|(&limit, step)| limit < 0 || limit % step != 0)
-            || troop.len() % image::BUTTON_BYTES != 0 ||
-            (!heroes.is_empty() && heroes.len() != 4 * image::BUTTON_BYTES) {
-            return None;
-        }
-        let mut covered = [false; 10];
-        let records = digits.chunks_exact(digits::RECORD_BYTES);
-        if !records.remainder().is_empty() || button_model.len() != image::BUTTON_BYTES {
-            return None;
-        }
-        for sample in records {
-            *covered.get_mut(sample[0] as usize)? = true;
-        }
-        if !covered.iter().all(|digit| *digit) {
-            return None;
-        }
-        let profile = Profile { loot: [gold, elixir, dark], button, scene, button_model, digits };
-        Some(Box::into_raw(Box::new(Session {
-            finder: Finder::new(thresholds),
-            thresholds,
-            profile,
-            navigation: Some(Navigation::default()),
-            troop,
-            heroes,
-            deployment: None,
-        })) as jlong)
-    })().unwrap_or(0)
+        let frame = frame(&env,&rgba,width,height,stride)?;
+        let [rect] = rects(&env,&bounds)?;
+        let signature = image::scene_signature(&frame,rect)?;
+        Some(env.byte_array_from_slice(&signature).ok()?.into_raw())
+    })().unwrap_or(null_mut())
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_lootfinder_Native_step(
-    env: JNIEnv,
-    _class: JClass,
-    handle: jlong,
-    rgba: JByteBuffer,
-    width: jint,
-    height: jint,
-    stride: jint,
-    timestamp: jlong,
+pub extern "system" fn Java_io_github_lootfinder_Native_compareScenes(
+    env: JNIEnv, _class: JClass, before: JByteArray, after: JByteArray,
+) -> jint {
+    let Ok(a)=env.convert_byte_array(&before) else {return 0};
+    let Ok(b)=env.convert_byte_array(&after) else {return 0};
+    if image::stable_scene(&a,&b) {1} else if image::different_scene(&a,&b) {2} else {0}
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_lootfinder_Native_readLoot(
+    env: JNIEnv, _class: JClass, rgba: JByteBuffer, width: jint, height: jint,
+    stride: jint, bounds: JIntArray, samples: JByteArray,
 ) -> jintArray {
     (|| {
         let frame = frame(&env, &rgba, width, height, stride)?;
-        // The session is created, stepped and disposed on the same Kotlin worker.
-        let session = unsafe { (handle as *mut Session).as_mut() }?;
-        if session.navigation.is_some() && !session.troop.is_empty() && crate::navigation::return_button(&frame).is_some() {
-            let mut deployment = Deployment::new(timestamp);
-            deployment.wait_for_result(timestamp);
-            session.deployment = Some(deployment);
-            session.navigation = None;
-        }
-        if let Some(deployment) = session.deployment.as_mut() {
-            let signature = image::button_signature(&frame, session.profile.button)?;
-            let preview = image::matching_button(&session.profile.button_model, &signature);
-            let unit = deployment.unit as i32;
-            let mut command = deployment.step(&frame, timestamp, preview, &session.troop, &session.heroes, &session.profile.digits);
-            if command[0] == 37 {
-                command[5] = i32::from(deployment.engaged);
-            }
-            let mut values = Vec::from(command);
-            values.push(unit);
-            for &(index, rect) in &deployment.portraits {
-                values.extend([index as i32, rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32]);
-            }
-            let result = env.new_int_array(values.len() as i32).ok()?;
-            env.set_int_array_region(&result, 0, &values).ok()?;
-            return Some(result.into_raw());
-        }
-        let (action, lower_bounds) = if let Some(navigation) = session.navigation.as_mut() {
-            let signature = image::button_signature(&frame, session.profile.button)?;
-            let next_visible = image::matching_button(&session.profile.button_model, &signature);
-            let step = navigation.step(timestamp, &frame, next_visible);
-            if step == Step::PreviewReady {
-                session.navigation = None;
-            }
-            (step as i32, None)
-        } else {
-            let observation = session.profile.observe(&frame, session.finder.pending.is_none())?;
-            let (action, lower_bounds) = session.finder.advance(timestamp, observation);
-            if action == crate::Action::Match && !session.troop.is_empty() {
-                session.deployment = Some(Deployment::new(timestamp));
-            }
-            (action as i32, lower_bounds)
-        };
-        let [gold, elixir, dark] = lower_bounds.unwrap_or([-1; 3]);
-        let result = env.new_int_array(4).ok()?;
-        env.set_int_array_region(&result, 0, &[action, gold, elixir, dark]).ok()?;
+        let areas: [Rect; 3] = rects(&env, &bounds)?;
+        let mut samples = env.convert_byte_array(&samples).ok()?;
+        samples.extend_from_slice(DIGIT_SAMPLES);
+        let values = areas.map(|r| digits::loot_value(&frame, r, &samples).unwrap_or(-1));
+        let result = env.new_int_array(3).ok()?;
+        env.set_int_array_region(&result, 0, &values).ok()?;
         Some(result.into_raw())
     })().unwrap_or(null_mut())
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_lootfinder_Native_nextBattle(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: jlong,
-) {
-    // The same worker owns the live session, including transitions between battles.
-    if let Some(session) = unsafe { (handle as *mut Session).as_mut() } {
-        session.finder = Finder::new(session.thresholds);
-        session.navigation = Some(Navigation::default());
-        session.deployment = None;
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_lootfinder_Native_dispose(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: jlong,
-) {
-    if handle != 0 {
-        // Ownership returns to this call exactly once, after all calls to step have finished.
-        unsafe { drop(Box::from_raw(handle as *mut Session)) };
-    }
+pub extern "system" fn Java_io_github_lootfinder_Native_readSlot(
+    env: JNIEnv, _class: JClass, rgba: JByteBuffer, width: jint, height: jint,
+    stride: jint, card_bounds: JIntArray, x: jint, model: JByteArray, kind: jint, samples: JByteArray,
+) -> jintArray {
+    (|| {
+        let frame = frame(&env, &rgba, width, height, stride)?;
+        let [area] = rects(&env, &card_bounds)?;
+        let mapping = Mapping::cards(&frame, area)?;
+        let view = mapping.view(&frame);
+        let (cx, _) = mapping.from_source(x, area.y as i32);
+        let left = usize::try_from(cx.checked_sub(67)?).ok()?;
+        if left + 150 >= view.size().0 { return None; }
+        let model = env.convert_byte_array(&model).ok()?;
+        if model.len() != image::BUTTON_BYTES { return None; }
+        let mut samples = env.convert_byte_array(&samples).ok()?;
+        samples.extend_from_slice(DIGIT_SAMPLES);
+        let values = cards::observe_fixed(&view, &model, left, kind, &samples);
+        let result = env.new_int_array(values.len() as i32).ok()?;
+        env.set_int_array_region(&result, 0, &values).ok()?;
+        Some(result.into_raw())
+    })().unwrap_or(null_mut())
 }

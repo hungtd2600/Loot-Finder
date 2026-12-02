@@ -8,3 +8,5 @@
 /android/app/build/
 /android/native/target/
 /android/*.apk
+__pycache__/
+*.py[cod]

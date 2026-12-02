@@ -48,8 +48,8 @@ android {
         applicationId = "io.github.lootfinder"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 6
+        versionName = "0.3.0-unified"
         ndk { abiFilters.add("arm64-v8a") }
     }
     sourceSets.getByName("main").jniLibs.directories.add(arm64Library.get().asFile.absolutePath)
@@ -60,3 +60,8 @@ android {
 }
 
 tasks.named("preBuild").configure { dependsOn(buildRust) }
+
+dependencies {
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    testImplementation("junit:junit:4.13.2")
+}

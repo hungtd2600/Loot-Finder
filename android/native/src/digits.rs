@@ -172,8 +172,48 @@ pub fn label(frame: &Frame, rect: Rect, answer: &[u8]) -> Option<Vec<u8>> {
     Some(records)
 }
 
+pub fn loot_value(frame: &Frame, rect: Rect, samples: &[u8]) -> Option<i32> {
+    read_loot(frame, rect, samples, false)
+}
+
 pub fn loot_lower_bound(frame: &Frame, rect: Rect, samples: &[u8]) -> Option<i32> {
-    let (mask, bounds) = segment(loot_mask(frame, rect)?, rect)?;
+    read_loot(frame, rect, samples, true)
+}
+
+fn read_loot(frame: &Frame, mut rect: Rect, samples: &[u8], lower_only: bool) -> Option<i32> {
+    if !frame.contains(rect) {
+        return None;
+    }
+    // The saved box can come from a house with fewer digits. Keep its left edge
+    // at the first digit and allow extra space for a longer amount.
+    rect.w = (rect.w + rect.h).min(1024).min(frame.size().0 - rect.x);
+    let mut mask = loot_mask(frame, rect)?;
+    remove_short_components(&mut mask, rect);
+    let columns = ink_per_column(&mask, rect.w);
+    let first = columns.iter().position(|&ink| ink > 0)?;
+    if first > rect.h / 2 {
+        return None;
+    }
+    // The crop starts next to the resource icon and includes space for longer amounts.
+    // A gap wider than the group separator ends the number, before any artwork to its right.
+    let separator = rect.h * 3 / 5;
+    if let Some(cut) = columns[first..].windows(separator).position(|gap| gap.iter().all(|&ink| ink == 0)) {
+        for row in mask.chunks_exact_mut(rect.w) {
+            row[first + cut..].fill(false);
+        }
+    }
+    let (mask, bounds) = segment(mask, rect)?;
+    let last = bounds.last()?;
+    if last.x + last.w == rect.w {
+        return None;
+    }
+    if !lower_only {
+        if bounds.len() > 9 { return None; }
+        let glyphs: Vec<_> = bounds.iter().map(|b| normalize(&mask, rect.w, *b)).collect();
+        return recognize(&glyphs, samples.chunks_exact(RECORD_BYTES))
+            .or_else(|| recognize(&glyphs, samples.chunks_exact(RECORD_BYTES)
+                .chain(std::iter::once(LOOT_FOUR_ON_SNOW.as_slice()))));
+    }
     let leading = [normalize(&mask, rect.w, *bounds.first()?)];
     let records = samples.chunks_exact(RECORD_BYTES);
     let digit = recognize(&leading, records.clone())
@@ -215,10 +255,20 @@ pub fn troop_count(frame: &Frame, rect: Rect, samples: &[u8], gray: bool) -> Opt
     if glyphs.len() > 3 {
         return None;
     }
-    recognize(&glyphs, samples.chunks_exact(RECORD_BYTES)).filter(|&count| (count == 0) == gray)
+    recognize(&glyphs, samples.chunks_exact(RECORD_BYTES)).or_else(|| {
+        // A narrow single 1 is sensitive to the selected card's pixel alignment.
+        // Require a clear margin over every other digit for this fallback.
+        if glyphs.len() != 1 { return None; }
+        recognize_with_limits(&glyphs, samples.chunks_exact(RECORD_BYTES), 48, 35)
+            .filter(|&count| count == 1)
+    }).filter(|&count| (count == 0) == gray)
 }
 
 fn recognize<'a>(glyphs: &[Vec<u8>], samples: impl Iterator<Item = &'a [u8]> + Clone) -> Option<i32> {
+    recognize_with_limits(glyphs, samples, 42, 9)
+}
+
+fn recognize_with_limits<'a>(glyphs: &[Vec<u8>], samples: impl Iterator<Item = &'a [u8]> + Clone, maximum: usize, margin: usize) -> Option<i32> {
     let mut value = 0i32;
     for glyph in glyphs {
         let mut best = [usize::MAX; 10];
@@ -234,7 +284,7 @@ fn recognize<'a>(glyphs: &[Vec<u8>], samples: impl Iterator<Item = &'a [u8]> + C
         let winner = best.iter().enumerate().min_by_key(|(_, d)| *d)?.0;
         let score = best[winner];
         let runner_up = best.iter().enumerate().filter(|(d, _)| *d != winner).map(|(_, s)| *s).min()?;
-        if score > 42 || runner_up.saturating_sub(score) < 9 {
+        if score > maximum || runner_up.saturating_sub(score) < margin {
             return None;
         }
         value = value.checked_mul(10)?.checked_add(winner as i32)?;
@@ -254,6 +304,29 @@ mod tests {
         assert_eq!(minimum_value(1, 5), Some(10_000));
         assert_eq!(minimum_value(0, 1), Some(0));
         assert_eq!(minimum_value(0, 2), None);
+    }
+
+    #[test]
+    fn loot_reads_the_final_digit_beyond_the_saved_box() {
+        let (width, height) = (85, 20);
+        let mut pixels = vec![0; width * height * 4];
+        for x in [2, 11, 20, 34, 43, 52, 66] {
+            for y in 3..17 {
+                for col in x..x + 5 {
+                    let offset = (y * width + col) * 4;
+                    pixels[offset..offset + 3].fill(255);
+                }
+            }
+        }
+        let frame = Frame::new(&pixels, width, height, width * 4).unwrap();
+        let region = Rect { x: 0, y: 0, w: 63, h: height };
+        let model = label(&frame, Rect { w: 9, ..region }, b"2").unwrap();
+        assert_eq!(loot_lower_bound(&frame, region, &model), Some(2_000_000));
+        assert_eq!(loot_value(&frame, region, &model), Some(2_222_222));
+
+        let clipped = Frame::new(&pixels, 69, height, width * 4).unwrap();
+        assert_eq!(loot_lower_bound(&clipped, region, &model), None);
+        assert_eq!(loot_value(&clipped, region, &model), None);
     }
 
     #[test]

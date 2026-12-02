@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">Loot Finder</string>
-    <string name="accessibility_description">Chỉ bấm Next trong Clash of Clans khi bạn chủ động bật phiên tìm nhà. Bạn có thể dừng phiên từ thông báo.</string>
+    <string name="accessibility_description">Chụp màn hình, nhận diện trạng thái và thực hiện kịch bản tìm nhà, thả quân trong Clash of Clans khi bạn bắt đầu phiên. Dừng bằng nút nổi hoặc trong Loot Finder.</string>
 </resources>
