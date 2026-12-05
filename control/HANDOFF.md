@@ -6,6 +6,8 @@ Cập nhật 06/12: APK **0.5.1-resume** đã cài trên tablet và chép `Downl
 
 Website: <https://loot-finder-control-hungtd2600.vercel.app>
 
+Cập nhật tải ứng dụng 06/12: favicon kính lúp/đồng vàng và trang công khai [/download](https://loot-finder-control-hungtd2600.vercel.app/download), có nút tải ở màn đăng nhập và trang quản trị. APK **0.5.2** (code 11), ARM64/Android 11+, **22.617.416 byte**, SHA-256 `3937f19aac50859226eab3d5a8e438e06d221e260864345e9189dd59f50d3f42`, được phân phối qua GitHub Releases. Build release không debuggable, giữ chữ ký cũ để cập nhật tại chỗ; hướng dẫn ký/phát hành trong [android/RELEASE.md](../android/RELEASE.md). Bản này bao gồm sửa Resume 0.5.1 đã thử thành công. Không tự cài hoặc khởi chạy phiên trên thiết bị trong lần phát hành web này.
+
 API: <https://loot-finder-api.onrender.com> · health: `/health`
 
 Username quản trị: `admin`. Mật khẩu ban đầu được tạo riêng và lưu trên máy tính trong `.toolchain/remote-2026-12-05/THONG-TIN-DANG-NHAP.txt`; cấu hình DB riêng trong `control/.env`. Sau khi người dùng đổi mật khẩu trên web, file ban đầu không tự cập nhật. Hai file đều bị Git bỏ qua. Không có credential DB trong APK hoặc tài nguyên web.
