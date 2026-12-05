@@ -1,33 +1,31 @@
-# Loot Finder remote control
+# Loot Finder remote control — delivered 2026-12-05
 
-Implementation of the accepted plan: one admin, 2–5 devices, Next.js on Vercel, Node backend on Render Free, TiDB MySQL-compatible Starter. APK continues offline. Changes to thresholds/battle limit/profile apply at the village before the next search. Stop now and stop after battle are distinct. Photos: newest 50/device, at most 7 days. No real farming test; install and hand off for the user to test.
+Implementation of the accepted plan: one admin, 2–5 devices, Next.js on Vercel, Node backend on Render Free, TiDB Starter. APK continues offline; configuration applies at the village before the next search. Stop now and stop after battle are separate. Photos: 50/device, seven days, 512 KiB maximum. No real farming run in this delivery.
 
-## Progress
+## Completed
 
-- [x] Inspect existing Android code and preserve uncommitted work.
-- [x] Install official UI/UX Pro Max under ignored `.toolchain/skills`; run design-system search.
-- [x] Back up connected tablet data before installing an update: `.toolchain/remote-2026-12-05/tablet-before.tar`, validated 292 entries / 999,913,860 payload bytes.
-- [x] Backend code: migrations, authentication, pairing, durable commands, telemetry/session history, logs/photos and realtime tickets. Real TiDB integration test passes, including concurrent duplicate commands and concurrent photo uploads capped at 50.
-- [x] Responsive web/BFF implemented and production build passes. UI fixture checked at desktop, 390px and 1024px; no horizontal overflow, modal pairing and queued command state verified. Real APK/backend end-to-end remains below.
-- [ ] Kotlin network client, persistent stop/resume, pending configuration, logging/photos.
-- [ ] Automated protocol/controller tests and build checks; no real battle.
-- [ ] Deploy Vercel, Render Free, TiDB using user's accounts.
-- [ ] Build/update APK, copy named APK to Download, verify data/checksum and hand off.
+- [x] Preserve existing Android work and back up tablet data (292 archive entries, 999,913,860 payload bytes).
+- [x] Install and use official UI/UX Pro Max, persist design system, implement responsive dashboard/BFF.
+- [x] Implement and migrate TiDB schema, initialize owner, pairing/authentication, durable commands, telemetry/session history, logs/photos, realtime tickets.
+- [x] Implement Kotlin HTTPS/WSS connection, encrypted binding, SQLite command journal/outbox, local stop fence, pause/resume/drain/config hooks and pairing UI.
+- [x] Run protocol/API/socket tests, real TiDB integration, Android unit/lint/build, Rust tests and isolated Android storage/Keystore checks.
+- [x] Deploy Vercel Hobby, Render Free/Singapore, TiDB Starter/Singapore with $0 TiDB spending cap.
+- [x] Pair real SM-X526B, verify profile/state, stop acknowledgments, log and photo through production. Verify HTTPS/WSS, origin/auth isolation, retry/deduplication and persisted data after backend/APK updates.
+- [x] Install versionCode 9 (0.5.0-control), copy named APK to Download; verify build/installed/Download SHA-256 match and original dataset hash unchanged.
+- [x] Prepare HANDOFF.md with URLs, full task inventory, checks, limits, recovery and manual test steps; keep credentials in ignored local files.
 
-The canonical Pages plan and technical child are readable again. Confirmed design decisions are preserved here; this is a progress record, not a replacement objective.
+## Evidence and decisions
 
-## Current state / next work
+- Production web: https://loot-finder-control-hungtd2600.vercel.app
+- Production API: https://loot-finder-api.onrender.com
+- Canonical plan: https://chatgpt.com/space/page_c21d3acf35dc81919d119c2e84b57298
+- Technical plan: https://chatgpt.com/space/page_bdf0766b98d081919a35f7eae6772209
+- APK and checksum, exact device state and testing limits: HANDOFF.md.
+- Owner identifier admin@lootfinder.local; credentials were generated at the user's request and saved in ignored control/.env and .toolchain/remote-2026-12-05/THONG-TIN-DANG-NHAP.txt. Privileged DB bootstrap material stays under ignored .toolchain. Do not print or commit these files.
+- 11 Node unit/API/socket tests, one real DB integration suite, 22 Android unit tests and four Rust tests passed. Lint has zero blocking errors, with 40 warnings. Android isolated storage/Keystore check passed on the tablet.
+- Actual TiDB uses pessimistic REPEATABLE-READ; current locking reads and conflict retries protect duplicate commands and the concurrent physical 50-photo cap. Capture age also expires offline photos.
+- Idle CONFIG remains staged until a controller confirms the village. A completed count is recorded before a return-to-village pause to avoid counting the same result twice on Resume. A new binding clears the old server command revision/outbox without touching portable game/config data.
+- Tablet is paired with Event, 400000/400000/4000, target 0 and ready=true. Session remains PAUSED; old completed count 22 is retained. Use New Session for a fresh one-battle manual test.
+- Fixture records were removed. No real Start/Resume command was issued to the tablet. No actual battle was run; multi-device live farming remains for the user's test.
 
-- `control/shared/src/protocol.ts` defines the versioned JSON contract. Backend paths are in `control/server/src/app.ts`. Binary photo upload requires client-generated query `id` for retry deduplication, plus capturedAt/sessionId/phase/reason.
-- `RemotePolicy.kt`, `RemoteTransport.kt`, `RemoteSecrets.kt`, `RemoteStore.kt` and `RemoteConnection.kt` compile; 20 Android unit tests pass (8 remote policy, 12 existing). SQLite journal/outbox and the HTTPS/WSS IO coordinator exist. **These are not wired to ScriptRunner or an APK settings screen yet.** Implement the main-thread RemoteHub/driver, service lifecycle, runner pause/drain/config hooks, snapshot/event/photo production and settings UI before building a handoff APK.
-- Real TiDB Starter created: instance `10086786816072008366`, org `1372813089209400759`, Singapore, $0 spending cap. Private scoped application DB credential and generated admin login reside only in ignored `control/.env`; privileged bootstrap material is under ignored `.toolchain/remote-2026-12-05/`. Do not print secrets. Admin login identifier: `admin@lootfinder.local`.
-- Schema migrated and owner initialized. Do not blindly rerun bootstrap (the owner already exists). `npm exec tsx -- --test server/src/store.integration.ts` tests live DB using disposable, scoped QA devices and removes them on completion.
-- Real TiDB uses pessimistic REPEATABLE-READ. Current locking reads are required for idempotency lookups and photo pruning (normal snapshot reads previously produced duplicate command errors and 52 stored photos). Live test now passes duplicate concurrent command submissions, socket reconnect persistence, isolation, idempotent photo retry, concurrent 50-photo physical cap, seven-day expiry and revocation. There are 9 versioned schema statements, including photo write fence and run_sessions history.
-- Web build and all workspace type checks pass. 11 Node unit/injection/socket tests pass. The device sync notification no longer wakes its sender into an infinite echo loop. Web reuses command IDs when retrying an uncertain request. Test fixture servers have been stopped; no temporary service processes remain.
-- User explicitly delegated choosing all credentials and asked for a final summary. Admin and DB credentials were generated and saved locally; no more credential input is required. Use only scoped application DATABASE_URL from `control/.env` for Render. Keep privileged bootstrap material out of deploys.
-- Render workspace Clash's workspace and Vercel hungtd2600s-projects are logged in, but no Loot Finder backend/web service has been deployed. TiDB UI connection dialog remains open; password is saved locally. No server or UI fixture processes are running.
-- Keep existing Android uncommitted changes. No real farming run has been started. Installation/handoff and production verification remain required; the goal is not complete.
-
-## Gates
-
-Deployment credentials/account sessions have not yet been verified. Keep setup/auth checks ahead of production provisioning; never commit secrets. USB debugging needs authorization on the connected device. Do not claim deployment or APK completion until verified against live services/device.
+The delivery point is reached. Stop agent testing and leave the user to test farming manually.

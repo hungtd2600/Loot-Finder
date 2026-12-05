@@ -12,13 +12,14 @@ class GestureService : AccessibilityService() {
     private var sampleButton: android.view.View? = null
     override fun onServiceConnected() {
         active = this
+        RemoteHub.init(this)
         main.postDelayed({
             val session=getSharedPreferences("script_session",MODE_PRIVATE)
-            if(session.getBoolean("running",false) && ScriptRunner.current==null) {
+            if(session.getBoolean("running",false) && ScriptRunner.current==null && RemoteHub.canRestore()) {
                 runCatching {
                     val config=ScriptConfig(this,requireNotNull(session.getString("profile",null)))
                     if(config.missing().isEmpty()) ScriptRunner.start(this,config,session.getInt("limit",1),
-                        session.getString("limits","")!!.split(',').map(String::toInt).toIntArray(),true)
+                        session.getString("limits","")!!.split(',').map(String::toInt).toIntArray(),true,restore=true)
                 }.onFailure {android.util.Log.e("LootScript","Không khôi phục được phiên",it)}
             }
         },1500)

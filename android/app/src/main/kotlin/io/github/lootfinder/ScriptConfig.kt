@@ -22,6 +22,8 @@ internal data class ScriptUnit(
     val sources: MutableList<ScriptPoint> = mutableListOf(),
     val sample: SampleRegion? = null,
     var dragMs: Int = 1650,
+    var skillMs: Int = 0,
+    var manualQuantity: Boolean = true,
     var mode: String = if(kind==0 && a!=b) "LINE" else "POINT",
     val sampleId: String = java.util.UUID.nameUUIDFromBytes((kind.toString()+":"+name).toByteArray()).toString(),
     var confirmed: Boolean = true,
@@ -33,16 +35,16 @@ internal data class ScriptUnit(
         .put("amount", amount).put("delay", delay).put("a", a?.json()).put("b", b?.json())
         .put("image", image).put("targets", JSONArray(targets.map { it.json() }))
         .put("sources", JSONArray(sources.map {it.json()}))
-        .put("sample",sample?.encode()).put("dragMs",dragMs).put("mode",mode).put("sampleId",sampleId).put("confirmed",confirmed).put("verifiedImage",verifiedImage)
+        .put("sample",sample?.encode()).put("dragMs",dragMs).put("skillMs",skillMs).put("manualQuantity",manualQuantity).put("mode",mode).put("sampleId",sampleId).put("confirmed",confirmed).put("verifiedImage",verifiedImage)
     companion object {
         fun read(o: JSONObject) = ScriptUnit(o.getString("name"), o.getInt("kind"),
-            Base64.decode(o.getString("model"), Base64.NO_WRAP), ScriptPoint.read(o.getJSONArray("source")),
+            ByteArray(0), ScriptPoint.read(o.getJSONArray("source")),
             o.getInt("amount"), o.getInt("delay"), o.optJSONArray("a")?.let(ScriptPoint::read),
             o.optJSONArray("b")?.let(ScriptPoint::read), o.optString("image").takeIf { SampleImages.validId(it) },
             o.getJSONArray("targets").let { rows -> MutableList(rows.length()) { i -> rows.getJSONObject(i).let {
-                ScriptTarget(ScriptPoint.read(it.getJSONArray("point")), it.getInt("amount"),it.optInt("delay",0)) } } },
+                ScriptTarget(ScriptPoint.read(it.getJSONArray("point")), it.getInt("amount"),it.optInt("delay",0)) } } }.flatMap {t->List(t.amount) {t.copy(amount=1)}}.toMutableList(),
             o.optJSONArray("sources")?.let {rows -> MutableList(rows.length()) {ScriptPoint.read(rows.getJSONArray(it))}} ?: mutableListOf(),
-            SampleRegion.decode(o.optString("sample")),o.optInt("dragMs",1650),
+            SampleRegion.decode(o.optString("sample")),o.optInt("dragMs",1650),o.optInt("skillMs",0),o.optBoolean("manualQuantity",o.getInt("amount")!=999),
             o.optString("mode",if(o.getInt("kind")==0 && o.optJSONArray("a")?.toString()!=o.optJSONArray("b")?.toString()) "LINE" else "POINT"),
             o.optString("sampleId",java.util.UUID.nameUUIDFromBytes((o.getInt("kind").toString()+":"+o.getString("name")).toByteArray()).toString()),
             o.optBoolean("confirmed",true),o.optString("verifiedImage").takeIf {SampleImages.validId(it)})
@@ -73,7 +75,7 @@ internal class ScriptConfig(val context: Context, val profileId: String = Battle
         val saved = store.getString(key, null)
         if (saved == null) migrate() else {
             val o = JSONObject(saved)
-            require(o.getInt("version") == 1)
+            require(o.getInt("version") in 1..2)
             val rows = o.getJSONArray("anchors")
             repeat(rows.length()) {anchors.add(ScriptAnchor.read(rows.getJSONObject(it)))}
             val army = o.getJSONArray("units")
@@ -87,10 +89,7 @@ internal class ScriptConfig(val context: Context, val profileId: String = Battle
             val rows=JSONArray(popups)
             repeat(rows.length()) {i -> val a=ScriptAnchor.read(rows.getJSONObject(i));anchors.removeAll {it.key==a.key};anchors.add(a)}
         }
-        units.forEachIndexed { i,u ->
-            library.save(u,onlyIfMissing=true)
-            library.entry(u)?.let {units[i]=u.copy(name=it.name,model=it.model,sample=it.sample ?: u.sample,confirmed=it.confirmed,verifiedImage=it.verifiedImage)}
-        }
+
     }
     private fun migrate() {
         val shared=store.all.entries.firstOrNull {it.key.startsWith("${size.x}x${size.y}:") && it.value is String}?.value as? String
@@ -114,7 +113,7 @@ internal class ScriptConfig(val context: Context, val profileId: String = Battle
             units.add(ScriptUnit(name, if (hero) 1 else if (search.isSiege(name)) 3 else 0,
                 model, sample?.let {ScriptPoint(it.bounds.centerX(),it.bounds.centerY())} ?: ScriptPoint(-1,-1),
                 amount=if(hero || search.isSiege(name)) 1 else 999,
-                image = sample?.imageId,sample=sample))
+                image = sample?.imageId,sample=sample,manualQuantity=hero || search.isSiege(name)))
         }
         (listOf(search.troop) + search.extras).filter { it.isNotBlank() }.distinct().forEach { add(it, false) }
         if (search.heroes) search.selectedHeroes.forEach { add(it, true) }
@@ -122,10 +121,10 @@ internal class ScriptConfig(val context: Context, val profileId: String = Battle
         val region=SampleRegion.decode(spells.getString("totem_sample_region",null))
         val model=runCatching {Base64.decode(spells.getString("totem_sample",""),Base64.NO_WRAP)}.getOrDefault(ByteArray(0))
         val maximum=spells.getInt(BattleProfiles.prefix(profileId)+"totem_maximum",0)
-        if(region!=null && maximum>0 && model.size==Native.BUTTON_BYTES) units.add(ScriptUnit("Thần chú vật tổ",2,model,ScriptPoint(region.bounds.centerX(),region.bounds.centerY()),maximum,image=region.imageId,sample=region))
+        if(region!=null && maximum>0) units.add(ScriptUnit("Thần chú vật tổ",2,model,ScriptPoint(region.bounds.centerX(),region.bounds.centerY()),maximum,image=region.imageId,sample=region))
     }
     fun save() {
-        check(store.edit().putString(key, JSONObject().put("version", 1)
+        check(store.edit().putString(key, JSONObject().put("version", 2)
             .put("anchors", JSONArray(anchors.map { it.json() })).put("units", JSONArray(units.map { it.json() }))
             .put("up", up).put("left", left).put("down", down).put("settle", settle)
             .put("readTimeout", readTimeout).toString()).commit())
@@ -139,17 +138,17 @@ internal class ScriptConfig(val context: Context, val profileId: String = Battle
         for (key in listOf("BATTLE", "FIND", "ATTACK", "PREVIEW", "NEXT", "RETURN", "ACTIVE", "SURRENDER", "COOLDOWN", "SEARCH_ERROR", "ERROR_RETURN")) {
             if (anchors.none { it.key == key && it.confirmed && it.model.size==Native.BUTTON_BYTES && valid(it.point) }) add("Điểm và mẫu ${Marker.entries.firstOrNull {it.name==key}?.label ?: key}")
         }
-        if (DeviceCalibration(context, this@ScriptConfig.size).region(Marker.CARD) == null) add("Thanh quân")
-        else if(!AppData.get(context).section("readiness").getBoolean("card:${this@ScriptConfig.size.x}x${this@ScriptConfig.size.y}",true)) add("Xác nhận ô thanh quân trên ảnh thứ hai")
         if (units.none { it.kind == 0 }) add("Quân chính")
         anchors.filter {it.key.startsWith("POPUP_") && !it.confirmed}.forEach {add("Điểm và mẫu đóng ${it.label}")}
         if (RunSettings(context,profileId).useSpeed && anchors.none {it.key=="SPEED" && it.confirmed}) add("Điểm và mẫu 1x")
         units.forEach { u ->
-            if(!u.confirmed) add("Xác nhận mẫu ${u.name}")
+            if(u.kind==0 && !u.isLine && !u.manualQuantity) add("Nhập số lần chạm ${u.name} thay mức thả hết cũ")
+            if(u.skillMs !in 0..60000) add("Thời gian kỹ năng ${u.name}")
             if(u.sources.any {!valid(it)} || u.sources.distinct().size!=u.sources.size || u.source in u.sources) add("Ô nguồn bổ sung ${u.name}")
-            if (u.model.size != Native.BUTTON_BYTES || !valid(u.source)) add("Ô chọn ${u.name}")
+            if (!valid(u.source)) add("Ô chọn ${u.name}")
             if (u.kind == 2) {
-                if (u.targets.isEmpty() || u.targets.any { !valid(it.point) || it.amount !in 1..999 || (it.delay!=0 && it.delay !in 350..10000) }) add("Điểm phép ${u.name}")
+                if(u.sources.isNotEmpty()) add("Chia số phép từng ô nguồn ${u.name}")
+                if (u.targets.size!=u.amount || u.sources.isNotEmpty() || u.targets.any { !valid(it.point) || it.amount !in 1..999 || (it.delay!=0 && it.delay !in 350..10000) }) add("Điểm phép ${u.name}")
             } else if (u.a?.let(::valid) != true || (u.isLine && u.b?.let(::valid) != true)) add("Đường thả ${u.name}")
             if (u.amount !in 1..999 || u.delay !in 350..10000) add("Số lượng/thời gian ${u.name}")
             if (u.isLine && u.dragMs !in 350..10000) add("Thời gian kéo ${u.name}")

@@ -42,8 +42,11 @@ class ScriptActivity : Activity() {
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom); insets
         }
         window.decorView.requestApplyInsets()
+        RegionChecks.run(this)
         DataChecks.run(this)
+        RemoteChecks.run(this)
         config = ScriptConfig(this)
+        RemoteHub.init(this)
         restored=state
         if(state!=null) {
             editKey=state.getString("edit");imageRoute=state.getString("imageRoute");imageIdRoute=state.getString("imageId")
@@ -62,6 +65,7 @@ class ScriptActivity : Activity() {
     private fun render(value:String) {if(value=="minimize") {home();minimize();return};when {
         value=="home" -> home();value=="units" -> units();value=="anchors" -> anchors();value=="camera" -> camera()
         value=="profiles" -> profiles();value=="library" -> library();value=="transfers" -> transfers();value=="calibration" -> calibration()
+        value=="remote" -> remote()
         value.startsWith("detail:") -> editUnit(value.substringAfter(':').toInt())
         value=="image" && imageRoute!=null && imageIdRoute!=null -> openImage(imageRoute!!,imageIdRoute!!)
         else -> home()
@@ -171,7 +175,7 @@ class ScriptActivity : Activity() {
                     when {
                         item.startsWith("Điểm và mẫu") -> anchors()
                         item.contains("Camera") -> camera()
-                        item.contains("Đường thả") || item.contains("Điểm phép") || item.contains("Ô ") || item.contains("Quân chính") -> units()
+                        item.contains("chạm") || item.contains("Đường thả") || item.contains("Điểm phép") || item.contains("Ô ") || item.contains("Quân chính") -> units()
                         else -> calibration()
                     }
                 }.show()
@@ -188,7 +192,7 @@ class ScriptActivity : Activity() {
                 val row=LinearLayout(this)
                 val sample=u.sample ?: u.image?.let {SampleRegion(it,Rect(u.source.x-46,u.source.y-32,u.source.x+47,u.source.y+33))}
                 SampleImages(this).thumbnail(sample)?.let {portrait ->row.addView(ImageView(this).apply {setImageBitmap(portrait);contentDescription=u.name},LinearLayout.LayoutParams(dp(48),dp(48)))}
-                row.addView(label("${i+1}. ${u.name} · ${if(u.kind==1 || u.kind==3) "1 lần" else "tối đa ${u.amount}"}"),LinearLayout.LayoutParams(0,-2,1f))
+                row.addView(label("${i+1}. ${u.name} · ${if(u.isLine) "1 lượt kéo" else if(u.kind==1 || u.kind==3) "1 lần" else "${u.amount} lần chạm"}"),LinearLayout.LayoutParams(0,-2,1f))
                 summary.addView(row)
             }
             AlertDialog.Builder(this).setTitle("Xác nhận hồ sơ và đội hình").setView(scroll(summary))
@@ -197,20 +201,40 @@ class ScriptActivity : Activity() {
                     ScriptRunner.start(this,ScriptConfig(this),count,values)
                 }.setNegativeButton("Quay lại",null).show()
         })
-        root.addView(button("Dừng") { ScriptRunner.current?.stop(); getSharedPreferences("script_session",0).edit().putBoolean("running",false).commit(); home() })
+        root.addView(button("Dừng") { RemoteHub.localStop();ScriptRunner.current?.stop(); getSharedPreferences("script_session",0).edit().putBoolean("running",false).commit(); home() })
         root.addView(button("Điểm nút và trạng thái") { anchors() })
         root.addView(button("Quân, tướng và phép · thứ tự thả") { units() })
         root.addView(button("Camera và thời gian") { camera() })
         root.addView(button("Hồ sơ đánh · tạo, nhân bản, đổi tên") { profiles() })
         root.addView(button("Hiệu chỉnh tài nguyên và ô thanh quân") { calibration() })
-        root.addView(button("Thư viện mẫu dùng chung") { library() })
+        root.addView(button("Thư viện thao tác dùng chung") { library() })
         root.addView(button("Xuất / nhập toàn bộ dữ liệu") { transfers() })
+        root.addView(button("Kết nối quản trị · ${RemoteHub.status}") { remote() })
         val session=getSharedPreferences("script_session",MODE_PRIVATE)
         if(session.getBoolean("running",false) && ScriptRunner.current==null) root.addView(button("Tiếp tục phiên bị gián đoạn") {
             val id=session.getString("profile",null) ?: return@button
             val cfg=ScriptConfig(this,id)
             if(cfg.missing().isNotEmpty()) { message(cfg.missing().joinToString("\n")); return@button }
             ScriptRunner.start(this,cfg,session.getInt("limit",1),session.getString("limits","")!!.split(',').map(String::toInt).toIntArray(),true)
+        })
+        show(scroll(root))
+    }
+    private fun remote() {
+        enter("remote")
+        val root=column();root.addView(button("‹ Trang chính") {leave("home")});root.addView(label("Kết nối quản trị",24f))
+        root.addView(label(RemoteHub.status))
+        root.addView(label("Máy vẫn tự chạy khi mất mạng quản trị. Cần bật Trợ năng, mở khóa máy và hoàn tất cấu hình trước khi nhận lệnh Bắt đầu từ web."))
+        fun textField(title:String,value:String,type:Int)=EditText(this).apply {root.addView(label(title));setText(value);inputType=type;setTextColor(ink);root.addView(this)}
+        val url=textField("Địa chỉ API · HTTPS",RemoteHub.endpoint.ifBlank {"https://loot-finder-api.onrender.com"},InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        val name=textField("Tên thiết bị",RemoteHub.deviceName,InputType.TYPE_CLASS_TEXT)
+        val code=textField("Mã ghép 8 số từ website","",InputType.TYPE_CLASS_NUMBER)
+        root.addView(button("Lưu và ghép thiết bị") {
+            if(RemoteHub.endpoint.isNotEmpty()){message("Hãy ngắt kết nối hiện tại trước khi ghép lại.");return@button}
+            val dialog=AlertDialog.Builder(this).setMessage("Đang kết nối, lần đầu có thể mất khoảng một phút…").setCancelable(false).show()
+            RemoteHub.pair(url.text.toString().trim(),name.text.toString().trim(),code.text.toString().trim()) {error->dialog.dismiss();if(isDestroyed)return@pair;if(error==null){remote();message("Đã ghép với website")}else message(error)}
+        })
+        if(RemoteHub.endpoint.isNotEmpty())root.addView(button("Ngắt kết nối quản trị") {
+            AlertDialog.Builder(this).setMessage("Ngắt liên kết website? Phiên tự động tại máy vẫn giữ nguyên.").setPositiveButton("Ngắt") {_,_->RemoteHub.disconnect {if(!isDestroyed)remote()}}.setNegativeButton("Hủy",null).show()
         })
         show(scroll(root))
     }
@@ -254,12 +278,9 @@ class ScriptActivity : Activity() {
             row.addView(button("↑") { if(i>0) { config.units.add(i-1,config.units.removeAt(i)); config.save(); units() } },LinearLayout.LayoutParams(dp(52),dp(52)))
             row.addView(button("×") { AlertDialog.Builder(this).setMessage("Bỏ ${u.name} khỏi hồ sơ?").setPositiveButton("Bỏ") { _,_->config.units.removeAt(i);config.save();units() }.setNegativeButton("Hủy",null).show() },LinearLayout.LayoutParams(dp(52),dp(52)))
             root.addView(row)
-            if(u.kind==1) {
-                val seen=ScriptLibrary(this,config.size).lastSeen(u)
-                root.addView(label(if(seen==0L) "Chưa nhận ra trong phiên mới" else "Nhận ra gần nhất: "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(seen)),12f))
-            }
+
         }
-        root.addView(button("+ Thêm quân, tướng hoặc loại phép") { chooseImage("newunit") })
+        root.addView(button("+ Thêm quân, tướng hoặc loại phép") { addCoordinateUnit() })
         root.addView(button("+ Chọn từ thư viện dùng chung") {
             val library=ScriptLibrary(this,config.size).entries()
             AlertDialog.Builder(this).setItems(library.map {"${it.name} · loại ${it.kind}"}.toTypedArray()) { _,i ->
@@ -270,44 +291,52 @@ class ScriptActivity : Activity() {
         })
         show(scroll(root))
     }
+    private fun addCoordinateUnit() {
+        val root=column();val name=EditText(this).apply {hint="Tên quân/tướng/phép"};root.addView(name)
+        val type=Spinner(this).apply {adapter=ArrayAdapter(this@ScriptActivity,android.R.layout.simple_spinner_dropdown_item,listOf("Quân","Tướng","Phép","Máy công thành"))};root.addView(type)
+        AlertDialog.Builder(this).setTitle("Thêm thao tác đội hình").setView(root).setPositiveButton("Chấm điểm") {_,_->
+            val text=name.text.toString().trim();if(text.isBlank()) {message("Nhập tên");return@setPositiveButton}
+            config.units.add(ScriptUnit(text,type.selectedItemPosition,byteArrayOf(),ScriptPoint(-1,-1),mode="POINT",sampleId=java.util.UUID.randomUUID().toString()))
+            config.save();chooseImage("unit:${config.units.lastIndex}")
+        }.setNegativeButton("Hủy",null).show()
+    }
     private fun editUnit(index: Int) {
         enter("detail:$index")
         val u=config.units[index]; val root=column()
         root.addView(button("‹ Đội hình") { leave("units") }); root.addView(label(u.name,24f))
-        val rename=EditText(this).apply {setText(u.name);setTextColor(ink)};root.addView(label("Tên mẫu dùng chung"));root.addView(rename)
+        val rename=EditText(this).apply {setText(u.name);setTextColor(ink)};root.addView(label("Tên mục đội hình"));root.addView(rename)
         if(u.kind==0) root.addView(button(if(u.isLine) "Cách thả: Giữ kéo A–B" else "Cách thả: Một điểm") {
             leaveMode(index)
         })
-        root.addView(label(if(u.isLine) "Số lượng mục tiêu · chờ sau mỗi lượt kéo (ms)" else "Số lượng tối đa · thời gian giữa hai lần chạm (ms)"))
-        val amount=field("Số lượng",u.amount,root); val delay=field("Chờ ms",u.delay,root)
+        root.addView(label(if(u.isLine) "Một lượt kéo theo thời gian · không đọc số quân" else "Số lần chạm đã đặt · không xác minh số đã thả"))
+        val amount=if(u.isLine || u.kind==1 || u.kind==3) null else field("Số lần chạm",u.amount,root)
+        if(u.kind==1) root.addView(label("Kỹ năng: 1000 ms = 1 giây; 0 = bấm ngay sau thả"))
+        val skill=if(u.kind==1) field("Kỹ năng sau thả (ms); 0 = ngay",u.skillMs,root) else null
+        val delay=field("Chờ giữa thao tác (ms)",u.delay,root)
         val drag=if(u.isLine) {
             root.addView(label("Thời gian kéo A–B (ms) · 1000 ms = 1 giây"))
-            root.addView(label("Giữ 650 ms rồi kéo. Đếm lại sau mỗi lượt; chưa đủ thì kéo ngược. Một lượt có thể thả vượt số mục tiêu.",14f))
+            root.addView(label("Giữ 650 ms tại A rồi kéo đúng một lượt. Tự tăng thời gian nếu còn quân.",14f))
             field("Kéo ms",u.dragMs,root)
         } else null
         root.addView(button("Lưu thông số") {
-            val n=amount.text.toString().toIntOrNull(); val ms=delay.text.toString().toIntOrNull()
+            val n=amount?.text?.toString()?.toIntOrNull() ?: if(amount==null) u.amount else -1; val ms=delay.text.toString().toIntOrNull()
             val dragMs=drag?.text?.toString()?.toIntOrNull()
-            if(n==null||n !in 1..999||ms==null||ms !in 350..10000 || (drag!=null && (dragMs==null || dragMs !in 350..10000))) message("Số lượng 1–999, thời gian 350–10000 ms")
-            else { if(rename.text.toString().trim().isEmpty()) {message("Nhập tên mẫu");return@button}
+            if(n !in 1..999||ms==null||ms !in 350..10000 || (drag!=null && (dragMs==null || dragMs !in 350..10000))) message("Số lượng 1–999, thời gian 350–10000 ms")
+            else { if(rename.text.toString().trim().isEmpty()) {message("Nhập tên mục");return@button}
+                val skillValue=skill?.text?.toString()?.toIntOrNull() ?: 0
+                if(skillValue !in 0..60000) {message("Kỹ năng từ 0 đến 60000 ms");return@button}
+                u.skillMs=skillValue;u.manualQuantity=true
                 u.name=rename.text.toString().trim();u.amount=n;u.delay=ms;if(dragMs!=null) u.dragMs=dragMs
                 ScriptLibrary(this,config.size).save(u);config.save();editUnit(index) }
         })
         root.addView(button("Đặt điểm chọn ô, ${if(u.kind==2) "điểm phép" else if(u.isLine) "A–B" else "điểm thả"}") { u.image?.takeIf {SampleImages(this).contains(it)}?.let { editImage("unit:$index",it) } ?: chooseImage("unit:$index") })
-        if(u.sample==null || !SampleImages(this).contains(u.sample.imageId)) root.addView(label("Thiếu ảnh nguồn · mẫu nhận diện vẫn được giữ. Chọn ảnh mới để sửa.",14f))
-        root.addView(button("Kiểm tra mẫu trên ảnh thứ hai") {chooseImage("verifyunit:$index")})
-        root.addView(button("Sửa mẫu nhận diện") { (u.sample?.imageId ?: u.image)?.takeIf {SampleImages(this).contains(it)}?.let {editImage("replaceunit:$index",it)} ?: chooseImage("replaceunit:$index") })
-        if(u.kind==2) {
-            root.addView(button("+ Ô nguồn cùng loại · đã có ${1+u.sources.size} ô") {u.image?.let {editImage("extrasource:$index",it)}})
-            u.sources.forEachIndexed { i,p ->root.addView(button("Bỏ ô nguồn ${i+2}: ${p.x},${p.y}") {u.sources.removeAt(i);config.save();editUnit(index)})}
-        }
         if(u.kind==2) u.targets.forEachIndexed { i,t ->
-            root.addView(button("P${i+1}: ${t.point.x},${t.point.y} · ${t.amount} phép") {
-                val box=column();box.addView(label("Số phép"));val input=field("Số phép",t.amount,box)
+            root.addView(button("P${i+1}: ${t.point.x},${t.point.y} · 1 lần chạm") {
+                val box=column();box.addView(label("Mỗi điểm một lần chạm"))
                 box.addView(label("Chờ ms · 0 dùng thời gian của loại phép"));val wait=field("Chờ",t.delay,box)
                 AlertDialog.Builder(this).setTitle("Điểm ${i+1}").setView(box).setPositiveButton("Lưu") { _,_->
                     val ms=wait.text.toString().toIntOrNull()
-                    if(ms!=null && (ms==0 || ms in 350..10000)) input.text.toString().toIntOrNull()?.takeIf { it in 1..999 }?.let { u.targets[i]=t.copy(amount=it,delay=ms);config.save();editUnit(index) }
+                    if(ms!=null && (ms==0 || ms in 350..10000)) {u.targets[i]=t.copy(amount=1,delay=ms);config.save();editUnit(index)}
                 }.setNeutralButton("Xóa") { _,_->u.targets.removeAt(i);config.save();editUnit(index) }.setNegativeButton("Hủy",null).show()
             })
         }
@@ -382,7 +411,7 @@ class ScriptActivity : Activity() {
         }
     }
     private fun openImage(key:String,id:String) {
-        when {key.startsWith("verify") -> verifyImage(key,id);key=="resources" -> resourceImage(id);key=="card" -> cardImage(id);else -> editImage(key,id)}
+        when {key.startsWith("verify") -> verifyImage(key,id);key=="resources" -> resourceImage(id);else -> editImage(key,id)}
     }
     private fun editImage(key: String, imageId: String) {
         enter("image");imageRoute=key;imageIdRoute=imageId
@@ -425,19 +454,13 @@ class ScriptActivity : Activity() {
                 var rect=view.areas[0] ?: return@button message("Kéo một ngón để khoanh mẫu trước")
                 if(rect.isEmpty || !Rect(0,0,image.width,image.height).contains(rect)) return@button message("Khung ngoài ảnh")
                 val pixels=ByteBuffer.allocateDirect(image.byteCount);image.copyPixelsToBuffer(pixels);pixels.rewind()
-                if(key=="newunit" || replacement!=null) {
-                    val card=DeviceCalibration(this,config.size).region(Marker.CARD)?.bounds
-                    if(card!=null) Native.troopBounds(pixels,image.width,image.height,image.rowBytes,rect.centerX(),rect.centerY(),card.toNativeBounds())?.let {r ->
-                        rect=Rect(r[0],r[1],r[0]+r[2],r[1]+r[3])
-                    }
-                }
                 val model=Native.buttonModel(pixels,image.width,image.height,image.rowBytes,rect.toNativeBounds()) ?: return@button message("Khung mẫu chưa hợp lệ")
                 if(replacement!=null) {
                     val i=key.substringAfter(':').toInt()
                     config.units[i]=replacement.copy(model=model,sample=SampleRegion(imageId,rect),confirmed=false,verifiedImage=null)
                     ScriptLibrary(this,config.size).save(config.units[i])
                 } else if(key=="newunit") {
-                    val text=name.text.toString().trim();if(text.isEmpty()) return@button message("Nhập tên mẫu")
+                    val text=name.text.toString().trim();if(text.isEmpty()) return@button message("Nhập tên mục")
                     config.units.add(ScriptUnit(text,kind.selectedItemPosition,model,ScriptPoint(rect.centerX(),rect.centerY()),image=imageId,sample=SampleRegion(imageId,rect),sampleId=java.util.UUID.randomUUID().toString(),confirmed=false))
                     ScriptLibrary(this,config.size).save(config.units.last())
                 } else if(replacementAnchor!=null) {
@@ -469,7 +492,7 @@ class ScriptActivity : Activity() {
         })
         if(anchor!=null) controls.addView(button("Kiểm tra trên ảnh thứ hai") {chooseImage("verifyanchor:${anchor.key}")})
         controls.addView(button("Hủy") {leave(parentRoute())})
-        if(resources.configuration.screenWidthDp>=840) {
+        if(resources.configuration.screenWidthDp>=600 && resources.configuration.screenWidthDp>resources.configuration.screenHeightDp) {
             root.orientation=LinearLayout.HORIZONTAL;root.addView(view,LinearLayout.LayoutParams(0,-1,1f));root.addView(scroll(controls),LinearLayout.LayoutParams(dp(300),-1))
         } else {root.addView(view,LinearLayout.LayoutParams(-1,0,1f));root.addView(scroll(controls),LinearLayout.LayoutParams(-1,dp(240)))}
         show(root)
@@ -487,7 +510,7 @@ class ScriptActivity : Activity() {
         root.addView(button("+ Tạo hồ sơ") {promptName("Tên hồ sơ") {profiles.create(it);config=ScriptConfig(this);profiles()}})
         root.addView(button("Nhân bản hồ sơ đang chọn") {promptName("Tên bản sao") {config.save();profiles.duplicate(it);config=ScriptConfig(this);profiles()}})
         root.addView(button("Đổi tên hồ sơ đang chọn") {promptName("Đổi tên",profiles.entries.first {it.first==profiles.selected}.second) {profiles.rename(it);profiles()}})
-        root.addView(button("Xóa hồ sơ đang chọn") {AlertDialog.Builder(this).setMessage("Xóa hồ sơ này? Thư viện mẫu vẫn được giữ.").setPositiveButton("Xóa") {_,_->runCatching {profiles.delete();config=ScriptConfig(this);profiles()}.onFailure {message(it.message.orEmpty())}}.setNegativeButton("Hủy",null).show()})
+        root.addView(button("Xóa hồ sơ đang chọn") {AlertDialog.Builder(this).setMessage("Xóa hồ sơ này? Thư viện thao tác vẫn được giữ.").setPositiveButton("Xóa") {_,_->runCatching {profiles.delete();config=ScriptConfig(this);profiles()}.onFailure {message(it.message.orEmpty())}}.setNegativeButton("Hủy",null).show()})
         show(scroll(root))
     }
     private fun leaveMode(index:Int) {
@@ -499,14 +522,14 @@ class ScriptActivity : Activity() {
         }.show()
     }
     private fun library() {
-        enter("library");val root=column();root.addView(button("‹ Trang chính") {leave("home")});root.addView(label("Thư viện mẫu · dùng chung trên máy",24f))
+        enter("library");val root=column();root.addView(button("‹ Trang chính") {leave("home")});root.addView(label("Thư viện thao tác · dùng chung trên máy",24f))
         ScriptLibrary(this,config.size).entries().forEach {u->
             val row=LinearLayout(this);SampleImages(this).thumbnail(u.sample)?.let {row.addView(ImageView(this).apply {setImageBitmap(it);contentDescription=u.name},LinearLayout.LayoutParams(dp(64),dp(64)))}
             row.addView(button(u.name) {
-                AlertDialog.Builder(this).setItems(arrayOf("Đổi tên dùng chung","Thêm vào hồ sơ hiện tại","Sửa mẫu bằng ảnh mới")) {_,i->when(i) {
+                AlertDialog.Builder(this).setItems(arrayOf("Đổi tên dùng chung","Thêm vào hồ sơ hiện tại","Chỉnh điểm thả")) {_,i->when(i) {
                     0->promptName("Tên mẫu",u.name) {require(it.isNotBlank());u.name=it;ScriptLibrary(this,config.size).save(u);config=ScriptConfig(this);config.save();library()}
                     1->{if(config.units.none {it.sampleId==u.sampleId}) {config.units.add(u.copy(amount=1,a=null,b=null,targets=mutableListOf(),sources=u.sources.toMutableList()));config.save()};units()}
-                    2->{var index=config.units.indexOfFirst {it.sampleId==u.sampleId};if(index<0) {config.units.add(u.copy(a=null,b=null,targets=mutableListOf(),sources=u.sources.toMutableList()));index=config.units.lastIndex;config.save()};chooseImage("replaceunit:$index")}
+                    2->{var index=config.units.indexOfFirst {it.sampleId==u.sampleId};if(index<0) {config.units.add(u.copy(a=null,b=null,targets=mutableListOf(),sources=u.sources.toMutableList()));index=config.units.lastIndex;config.save()};chooseImage("unit:$index")}
                 }}.show()
             },LinearLayout.LayoutParams(0,-2,1f));root.addView(row)
             if(u.sample==null || !SampleImages(this).contains(u.sample.imageId)) root.addView(label("Thiếu ảnh nguồn · giữ nguyên mẫu nhận diện",12f))
@@ -532,9 +555,9 @@ class ScriptActivity : Activity() {
         root.addView(label("Kéo một ngón để khoanh vùng; kéo góc để sửa. Dùng hai ngón để phóng to và dịch ảnh. Các tọa độ luôn theo ảnh gốc."))
         root.addView(button("Lấy / sửa vùng tài nguyên") {ResourceProfile.read(this)?.mainSample?.imageId?.takeIf {SampleImages(this).contains(it)}?.let {resourceImage(it)} ?: chooseImage("resources")})
         root.addView(button("Kiểm tra tài nguyên trên ảnh thứ hai") {chooseImage("verifyresources")})
-        root.addView(label("Ô thanh quân: khoanh sát toàn bộ MỘT ô chưa chọn, còn quân. Không khoanh cả thanh."))
-        root.addView(button("Lấy / sửa một ô thanh quân") {chooseImage("card")})
-        root.addView(button("Kiểm tra ô thanh quân trên ảnh thứ hai") {chooseImage("verifycard")})
+        root.addView(label("Quân/tướng/phép chỉ cần chấm tọa độ trong phần Đội hình."))
+
+
         root.addView(button("Các màn và nút bấm") {anchors()})
         show(scroll(root))
     }
@@ -542,7 +565,7 @@ class ScriptActivity : Activity() {
     private fun editorLayout(image:Bitmap,view:CalibrationImage,controls:LinearLayout) {
         bitmap?.takeIf {it!==image}?.recycle();bitmap=image;imageView=view
         val root=column()
-        if(resources.configuration.screenWidthDp>=840) {root.orientation=LinearLayout.HORIZONTAL;root.addView(view,LinearLayout.LayoutParams(0,-1,1f));root.addView(scroll(controls),LinearLayout.LayoutParams(dp(300),-1))}
+        if(resources.configuration.screenWidthDp>=600 && resources.configuration.screenWidthDp>resources.configuration.screenHeightDp) {root.orientation=LinearLayout.HORIZONTAL;root.addView(view,LinearLayout.LayoutParams(0,-1,1f));root.addView(scroll(controls),LinearLayout.LayoutParams(dp(300),-1))}
         else {root.addView(view,LinearLayout.LayoutParams(-1,0,1f));root.addView(scroll(controls),LinearLayout.LayoutParams(-1,dp(280)))}
         show(root)
     }
@@ -575,21 +598,8 @@ class ScriptActivity : Activity() {
         })
         controls.addView(button("Hủy") {leave("calibration")});editorLayout(image,view,controls)
     }
-    private fun cardImage(id:String) {
-        enter("image");imageRoute="card";imageIdRoute=id
-        val image=SampleImages(this).open(id) ?: return message("Không mở được ảnh")
-        val view=CalibrationImage(this,image,1);val controls=column();controls.addView(label("Kéo khoanh sát toàn bộ MỘT ô còn quân, chưa chọn",18f))
-        controls.addView(button("Zoom +") {view.zoomBy(1.5f)});controls.addView(button("Đổi ảnh") {chooseImage("card")})
-        controls.addView(button("Lưu ô thanh quân") {
-            var rect=view.areas[0] ?: return@button message("Khoanh một ô")
-            val buffer=pixels(image)
-            Native.refineCard(buffer,image.width,image.height,image.rowBytes,rect.toNativeBounds())?.let {rect=Rect(it[0],it[1],it[0]+it[2],it[1]+it[3])}
-            val model=Native.buttonModel(buffer,image.width,image.height,image.rowBytes,rect.toNativeBounds()) ?: return@button message("Khung không hợp lệ")
-            DeviceCalibration(this,config.size).save(Marker.CARD,SampleRegion(id,rect),model)
-            AppData.get(this).section("readiness").edit().putBoolean("card:${config.size.x}x${config.size.y}",false).commit();calibration()
-        });controls.addView(button("Hủy") {leave("calibration")});editorLayout(image,view,controls)
-    }
     private fun verifyImage(key:String,id:String) {
+        if(key.startsWith("verifyunit") || key=="verifycard") {message("Đội hình chỉ dùng tọa độ; không cần xác nhận ảnh");return}
         enter("image");imageRoute=key;imageIdRoute=id
         val image=SampleImages(this).open(id) ?: return message("Không mở được ảnh")
         val controls=column();val buffer=pixels(image)

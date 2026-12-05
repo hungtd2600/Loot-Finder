@@ -32,7 +32,7 @@ internal class LegacyRosterReader(context:Context,profileId:String) {
             runCatching { Base64.decode(it, Base64.NO_WRAP) }.getOrNull()
                 ?.takeIf { bytes -> bytes.size == Native.BUTTON_BYTES }
         }
-        return custom ?: if (index >= 0) Native.defaultHero(index) else null
+        return custom
     }
 
     fun sampleRegion(name: String, hero: Boolean): SampleRegion? =

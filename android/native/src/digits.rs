@@ -228,42 +228,6 @@ fn minimum_value(digit: i32, count: usize) -> Option<i32> {
     Some(digit * 10_i32.pow((count - 1) as u32))
 }
 
-#[cfg(any(target_os = "android", test))]
-pub fn troop_count(frame: &Frame, rect: Rect, samples: &[u8], gray: bool) -> Option<i32> {
-    if !frame.contains(rect) {
-        return None;
-    }
-    let mut mask = Vec::with_capacity(rect.w * rect.h);
-    for y in rect.y..rect.y + rect.h {
-        for x in rect.x..rect.x + rect.w {
-            let [r, g, b] = frame.rgb(x, y);
-            mask.push(r.min(g).min(b) >= if gray { 115 } else { 194 } &&
-                r.max(g).max(b) - r.min(g).min(b) <= 45);
-        }
-    }
-    let columns = ink_per_column(&mask, rect.w);
-    // Skip the multiplication sign. It is the first tall mark in the counter.
-    let start = columns.iter().position(|&ink| ink >= 2)?;
-    let gap = columns[start..].iter().position(|&ink| ink < 2)? + start;
-    if gap - start < 8 || gap - start > 24 {
-        return None;
-    }
-    for row in mask.chunks_exact_mut(rect.w) {
-        row[..=gap].fill(false);
-    }
-    let glyphs = isolate_glyphs(mask, rect)?;
-    if glyphs.len() > 3 {
-        return None;
-    }
-    recognize(&glyphs, samples.chunks_exact(RECORD_BYTES)).or_else(|| {
-        // A narrow single 1 is sensitive to the selected card's pixel alignment.
-        // Require a clear margin over every other digit for this fallback.
-        if glyphs.len() != 1 { return None; }
-        recognize_with_limits(&glyphs, samples.chunks_exact(RECORD_BYTES), 48, 35)
-            .filter(|&count| count == 1)
-    }).filter(|&count| (count == 0) == gray)
-}
-
 fn recognize<'a>(glyphs: &[Vec<u8>], samples: impl Iterator<Item = &'a [u8]> + Clone) -> Option<i32> {
     recognize_with_limits(glyphs, samples, 42, 9)
 }

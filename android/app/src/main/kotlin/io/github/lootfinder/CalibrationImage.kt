@@ -144,8 +144,10 @@ internal class CalibrationImage(
                     baseline + 3 * density, paint)
                 paint.color = Color.BLACK
                 canvas.drawText(label, left + 4 * density, baseline, paint)
-            } else if (active && onPoint == null) {
+            }
+            if (active && onPoint == null) {
                 paint.style = Paint.Style.FILL
+                paint.color = palette[index % palette.size]
                 for (x in floatArrayOf(left, right)) for (y in floatArrayOf(top, bottom)) {
                     canvas.drawCircle(x, y, 4.5f * density, paint)
                 }
@@ -222,7 +224,7 @@ internal class CalibrationImage(
                     p.x=p.x.coerceAtMost(screenshot.width-1);p.y=p.y.coerceAtMost(screenshot.height-1)
                     onPoint?.invoke(p)
                 }
-                if (moved && onPoint == null && overlayLabels == null) {
+                if (moved && onPoint == null) {
                     anchor?.let { first ->
                         val end = imagePoint(event.x, event.y)
                         val current = moving

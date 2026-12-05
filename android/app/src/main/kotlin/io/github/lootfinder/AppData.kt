@@ -71,7 +71,7 @@ internal class AppData private constructor(private val context: Context) {
         val next=JSONObject(File(stage,"data.json").readText());require(next.getInt("version")==2)
         val sections=next.getJSONObject("sections");val profiles=JSONArray(sections.getJSONObject("profiles").getString("profiles"));require(profiles.length()>0)
         val ids=mutableSetOf<String>();repeat(profiles.length()) {val p=profiles.getJSONArray(it);require(p.getString(0).isNotBlank() && ids.add(p.getString(0)) && p.getString(1).isNotBlank())};require(sections.getJSONObject("profiles").getString("selected") in ids)
-        sections.optJSONObject("configs")?.let {c->c.keys().forEach {k->val o=JSONObject(c.getString(k));require(o.getInt("version")==1);o.getJSONArray("anchors").let {a->repeat(a.length()) {i->ScriptAnchor.read(a.getJSONObject(i))}};o.getJSONArray("units").let {a->repeat(a.length()) {i->ScriptUnit.read(a.getJSONObject(i))}}}}
+        sections.optJSONObject("configs")?.let {c->c.keys().forEach {k->val o=JSONObject(c.getString(k));require(o.getInt("version") in 1..2);o.getJSONArray("anchors").let {a->repeat(a.length()) {i->ScriptAnchor.read(a.getJSONObject(i))}};o.getJSONArray("units").let {a->repeat(a.length()) {i->ScriptUnit.read(a.getJSONObject(i))}}}}
         val backup=File(context.filesDir,"backups/${System.currentTimeMillis()}-${UUID.randomUUID()}.zip").apply {parentFile!!.mkdirs()}
         val backupFile=AtomicFile(backup);val out=backupFile.startWrite()
         try {export(out,width,height);backupFile.finishWrite(out)} catch(e:Exception) {backupFile.failWrite(out);throw e}

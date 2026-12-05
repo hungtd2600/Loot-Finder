@@ -12,16 +12,22 @@ import org.json.JSONObject
 import kotlin.math.min
 
 /** One worker owns observations, commands and durable progress. All automation decisions live here. */
-internal class ScriptRunner(private val context: Context, private val config: ScriptConfig,
-    private val limit: Int, private val limits: IntArray, resume: Boolean = false) {
+internal class ScriptRunner(private val context: Context, private var config: ScriptConfig,
+    private var limit: Int, private var limits: IntArray, resume: Boolean = false) {
     private val thread = HandlerThread("ScriptRunner").apply { start() }
     private val worker = Handler(thread.looper)
     private val store = context.getSharedPreferences("script_session", Context.MODE_PRIVATE)
     private val sessionId = if(resume) store.getString("session_id",null) ?: java.util.UUID.randomUUID().toString() else java.util.UUID.randomUUID().toString()
     private var house = if(resume) store.getInt("house",0) else 0
     private val profile = requireNotNull(ResourceProfile.read(context, config.size))
-    private val card = requireNotNull(DeviceCalibration(context, config.size).region(Marker.CARD)).bounds.toNativeBounds()
+    private val card = IntArray(4)
     @Volatile private var alive = true
+    @Volatile private var remotePaused=false
+    internal val isRemotePaused get()=remotePaused
+    private var remotePausedAt=0L
+    private var remoteReobserve=false
+    private var reobserveUntil=0L
+    private var drainDone:(()->Unit)?=null
     private var busy = false
     private var gestureDeadline = 0L
     @Volatile private var gestureToken = 0L
@@ -52,7 +58,6 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
     private var used = 0
     private var retry = 0
     private var dragPass = 0
-    private var group: DeploymentBatch? = null
     private var pendingSpellCount = 1
     private var selectedAt = 0L
     private var sourceIndex = 0
@@ -71,9 +76,9 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
     private var abilityObserveUntil = 0L
     private val lootReader = FullLootReader()
     private var lastLootScene: ByteArray? = null
-    private val army = config.units.filter { it.kind != 2 }
-    private val spells = config.units.filter { it.kind == 2 }
-    private val useSpeed=RunSettings(context,config.profileId).useSpeed
+    private val army get() = config.units.filter { it.kind != 2 }
+    private val spells get() = config.units.filter { it.kind == 2 }
+    private val useSpeed get()=RunSettings(context,config.profileId).useSpeed
     private val actionSpeed = DeviceActionSpeed(context,config.size).percent
     private val deploying get() = phase in listOf("SELECT","DEPLOY","VERIFY","ABILITIES","GROUP_READ","GROUP_SEND","GROUP_VERIFY")
     private val captureInterval get() = if(deploying) ScriptRules.actionDelay(650,actionSpeed).coerceAtLeast(350) else 650L
@@ -105,15 +110,20 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
         Log.i("LootScript", message)
         if (logFile.length() > 2_000_000) logFile.writeText("")
         logFile.appendText("${now()} session=$sessionId house=$house phase=$phase battle=$complete unit=$unit $message\n")
+        RemoteHub.event(phase,sessionId,message)
     }
     private fun persist() {
         store.edit().putBoolean("running", alive).putString("phase", phase).putLong("until", until)
             .putString("session_id",sessionId).putInt("house",house)
             .putInt("complete", complete).putInt("failures", failures).putInt("unit", unit)
             .putInt("used", used).putBoolean("engaged", engaged).commit()
+        store.edit().putString("profile",config.profileId).putInt("limit",limit).putString("limits",limits.joinToString(",")).commit()
+        RemoteHub.lastSnapshot(JSONObject().put("sessionId",sessionId).put("phase",phase).put("completed",complete).put("house",house)
+            .put("config",JSONObject().put("profileId",config.profileId).put("gold",limits[0]).put("elixir",limits[1]).put("dark",limits[2]).put("battleLimit",limit)))
     }
-    fun stop(message: String = "Đã dừng phiên.", resumable: Boolean = false) {
+    fun stop(message: String = "Đã dừng phiên.", resumable: Boolean = false, done:()->Unit={}) {
         alive = false
+        if(!resumable)RemoteHub.localStop()
         worker.post {
             report(message); persist()
             if(resumable) store.edit().putBoolean("running",true).commit()
@@ -124,12 +134,60 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
             GestureService.hideSampleButton()
             if (current === this) current = null
             thread.quitSafely()
+            done()
         }
+    }
+    fun remotePause(done:()->Unit) {
+        remotePaused=true
+        worker.post {
+            if(remotePausedAt==0L)remotePausedAt=now()
+            captureToken++;capturePending=false
+            fun settle() {
+                if(!alive){done();return}
+                if(!remotePaused){done();return}
+                if(busy&&now()<gestureDeadline){worker.postDelayed(::settle,100);return}
+                if(busy) {
+                    gestureToken++;busy=false
+                    if(manualInFlight||selecting)manualQueue?.completed(mono(),false)
+                    manualInFlight=false;selecting=false;selected=false
+                }
+                report("Đã tạm dừng từ web; giữ nhật ký bước, không gửi thao tác mới");persist();done()
+            }
+            settle()
+        }
+    }
+    fun remoteResume(done:()->Unit={}) {worker.post {
+        if(!remotePaused){done();return@post}
+        val delta=if(remotePausedAt==0L)0L else (now()-if(toolPausedAt>0)minOf(toolPausedAt,remotePausedAt)else remotePausedAt).coerceAtLeast(0)
+        until+=delta;manualQueue?.shiftSkills(delta);if(abilityObserveUntil>0)abilityObserveUntil+=delta
+        remotePaused=false;remotePausedAt=0;toolPausedAt=0;outsideSince=0;remoteReobserve=true;reobserveUntil=now()+45000;nextAt=now()+650;drainDone=null
+        if(delta>180000&&deploying){manualQueue=null;selected=false;phase="NAV";engaged=false;ownsBattle=false;report("Phiên đã tạm dừng quá 3 phút; bỏ tiến độ trận cũ và nhận lại màn")}
+        GestureService.toolVisible=false;openGame();report("Tiếp tục từ web: nhận lại màn trước khi triển khai");persist()
+        done()
+    }}
+    fun remoteDrain(done:()->Unit) {worker.post {
+        val sentArmy=manualInFlight||(manualQueue?.cursor?:0)>0
+        if(!engaged&&!sentArmy&&phase !in listOf("RETURN","RESULT"))remotePause(done)
+        else {if(remotePaused)remoteResume();drainDone=done;report("Đã nhận Dừng sau trận; tiếp tục tới khi xác nhận về làng");persist()}
+    }}
+    private fun atVillage():Boolean {
+        val update=RemoteHub.applyPending()
+        if(update?.error!=null){remotePause {};report("Cấu hình từ web chưa dùng được: ${update.error}");return false}
+        if(update?.script!=null&&update.settings!=null) {
+            config=update.script;limits=intArrayOf(update.settings.gold,update.settings.elixir,update.settings.dark);limit=update.settings.battleLimit
+            manualQueue=null;selected=false;report("Đã áp dụng cấu hình từ web tại làng: ${config.profileId}");persist()
+        }
+        if(RemoteHub.desired()!=RemoteDesired.RUNNING) {
+            remotePause {drainDone?.invoke();drainDone=null;RemoteHub.finishDrain()};return false
+        }
+        if(limit>0&&complete>=limit){stop("Đã hoàn tất $complete trận và về làng.");return false}
+        return true
     }
     private fun diagnostic(reason: String, slotUnit: ScriptUnit? = null) {
         report(reason)
         lastBitmap?.let { image ->
             val file = File(directory, "${now()}-${phase.lowercase()}.png")
+            RemoteHub.diagnostic(image,reason,phase,sessionId)
             file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
             if(deploying) (slotUnit ?: activeUnits.getOrNull(unit))?.let {u ->
                 val source=(listOf(u.source)+u.sources).getOrElse(sourceIndex) {u.source}
@@ -151,21 +209,23 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
     private fun pauseForTool() {
         if(toolPausedAt!=0L) return
         toolPausedAt=now();gestureToken++;busy=false;captureToken++;capturePending=false
-        if(phase=="GROUP_SEND") {group?.sent(now());phase="GROUP_VERIFY"}
+        if(manualInFlight || selecting) {manualQueue?.completed(mono(),false);report("Bỏ lượt đang dở khi mở tool")}
+        manualInFlight=false;selecting=false;selected=false
         report("Tạm giữ thao tác khi mở Loot Finder; giữ phiên và chờ quay lại game")
     }
     private fun capture() {
         if (!alive) return
+        if(remotePaused){worker.postDelayed(::capture,650);return}
         if((GestureService.toolVisible || GestureService.inTool) && !GestureService.inGame) {
             pauseForTool()
             worker.postDelayed(::capture,650);return
         }
         if(toolPausedAt!=0L) {
             if(!GestureService.inGame) {worker.postDelayed(::capture,650);return}
-            val elapsed=now()-toolPausedAt;until+=elapsed;group?.defer(elapsed);nextAt=now()+650
+            val elapsed=now()-toolPausedAt;until+=elapsed;nextAt=now()+650;manualQueue?.shiftSkills(elapsed)
             if(abilityObserveUntil>0) abilityObserveUntil+=elapsed
             toolPausedAt=0;outsideSince=0;GestureService.toolVisible=false
-            report("Quay lại game: đọc lại trạng thái và số thực tế trước thao tác tiếp")
+            report("Quay lại game: tiếp tục thao tác kế; không đọc số quân/phép")
         } else if(GestureService.inGame) GestureService.toolVisible=false
         if(phase=="RECOVER") {
             if(now()>=until) {phase="NAV";until=now()+90000;zoomed=false;openGame();persist()}
@@ -194,7 +254,7 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
         GestureService.snapshot { bitmap, error -> worker.post {
             if(token!=captureToken) {bitmap?.recycle();return@post}
             capturePending=false
-            if (!alive) { bitmap?.recycle(); return@post }
+            if (!alive||remotePaused) { bitmap?.recycle(); return@post }
             try {
                 if (bitmap == null) {
                     diagnostic("Không chụp được ảnh: $error")
@@ -212,7 +272,7 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
     }
     private fun beginGesture(timeoutMs: Long = 10000): Long {busy=true;gestureDeadline=now()+timeoutMs;return ++gestureToken}
     private fun tap(point: ScriptPoint, label: String, delay: Int = 650) {
-        if (!alive || busy) return
+        if (!alive || busy || remotePaused) return
         report("Chạm $label (${point.x},${point.y})")
         val token=beginGesture()
         GestureService.tap(point.x.toFloat(), point.y.toFloat(), { alive && token==gestureToken }) { success -> worker.post {
@@ -224,6 +284,7 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
         persist()
     }
     private fun move(from: ScriptPoint, to: ScriptPoint, label: String, next: String) {
+        if(!alive||remotePaused)return
         phase = next; until = now() + 30000;val token=beginGesture()
         report("$label $from → $to")
         GestureService.move(from.x.toFloat(), from.y.toFloat(), to.x.toFloat(), to.y.toFloat(), false, { alive && token==gestureToken }) { ok -> worker.post {
@@ -233,63 +294,8 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
         } }
         persist()
     }
-    private fun dragTroops(u: ScriptUnit, count: Int, goal: Int) {
-        val a=requireNotNull(u.a);val b=requireNotNull(u.b)
-        val reverse=dragPass % 2 == 1
-        val from=if(reverse) b else a;val to=if(reverse) a else b
-        before=count;phase="VERIFY";slotFrames=0;stableSlot=null
-        dragPass++
-        report("Giữ kéo ${u.name} lượt $dragPass ${if(reverse) "B→A" else "A→B"}: $from → $to; giữ=650 ms; kéo=${u.dragMs} ms; trước=$count; đã dùng=$used/$goal")
-        val token=beginGesture(u.dragMs.toLong()+10650)
-        GestureService.holdAndDrag(from.x.toFloat(),from.y.toFloat(),to.x.toFloat(),to.y.toFloat(),u.dragMs,
-            {alive && token==gestureToken}) {ok -> worker.post {
-                if(token!=gestureToken || !alive) {if(alive) report("Bỏ callback kéo cũ sau phục hồi");return@post}
-                busy=false;nextAt=now()+actionDelay(u.delay);until=nextAt+4000
-                if(!ok) recover(false)
-            } }
-        persist()
-    }
-    private fun sendBatch(actions: List<BatchAction>, finished: () -> Unit) {
-        require(actions.isNotEmpty())
-        val timeout=10000+actions.sumOf { (if(it.to==null) 45L else 650L+it.dragMs)+actionDelay(it.delay) }
-        val token=beginGesture(timeout)
-        fun send(index: Int) {
-            if(!alive || token!=gestureToken) return
-            val action=actions[index]
-            report("Nhóm ${index+1}/${actions.size}: ${action.label} (${action.point.x},${action.point.y})")
-            val callback: (Boolean)->Unit = {ok -> worker.post {
-                if(!alive || token!=gestureToken) {if(alive) report("Bỏ callback nhóm cũ sau phục hồi");return@post}
-                if(!ok || index==actions.lastIndex) {
-                    if(!ok) report("Cử chỉ nhóm bị ngắt; đọc số thực tế trước khi bổ sung")
-                    busy=false;nextAt=now();until=now()+4000;finished();persist()
-                } else worker.postDelayed({send(index+1)},actionDelay(action.delay))
-            } }
-            val valid={alive && token==gestureToken}
-            if(action.to==null) GestureService.tap(action.point.x.toFloat(),action.point.y.toFloat(),valid,callback)
-            else GestureService.holdAndDrag(action.point.x.toFloat(),action.point.y.toFloat(),action.to.x.toFloat(),action.to.y.toFloat(),action.dragMs,valid,callback)
-        }
-        send(0);persist()
-    }
-    private fun observeGroup(pixels: ByteBuffer, batch: DeploymentBatch) {
-        val states=batch.units.map {slot(pixels,it)}
-        val actions=batch.observe(states,now())
-        batch.notes.forEach {note ->if(note.error) diagnostic(note.text,note.unit) else report(note.text)}
-        batch.notes.clear()
-        if(batch.done) {
-            report("Đã xử lý nhóm ${batch.units.joinToString {it.name}}; kết quả từng ô đã ghi riêng")
-            unit+=batch.units.size;group=null;phase="SELECT";resetUnit();persist();return
-        }
-        if(actions!=null) {
-            batch.units.forEachIndexed {i,u ->if(states[i]?.get(4)==1) {
-                ScriptLibrary(context,config.size).seen(u,now())
-
-            } }
-            phase="GROUP_SEND"
-            sendBatch(actions) {batch.sent(now());phase="GROUP_VERIFY"}
-        }
-    }
     private fun recover(known: Boolean) {
-        if (!alive || phase=="RECOVER") return
+        if (!alive || remotePaused || phase=="RECOVER") return
         if(!known && failures>=3) {
             diagnostic("Không phục hồi được sau 3 lần thử")
             stop("Đã thử phục hồi 3 lần; cần kiểm tra ảnh và log.");return
@@ -300,10 +306,10 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
         gestureToken++;busy=false;captureToken++;capturePending=false
         engaged = false; ownsBattle=false; resultSeen = false; previousLoot = null; stableLoot = 0
         abilityPending=null;abilityObserveUntil=0;blockedCandidate=""
-        group=null;pendingSpellCount=1
+        manualQueue=null;selected=false;manualInFlight=false;selecting=false;pendingSpellCount=1
         popupKey=null;popupFrames=0;popupTapped=false
         val recoveryToken=gestureToken
-        val validRecovery={alive && phase=="RECOVER" && gestureToken==recoveryToken}
+        val validRecovery={alive && !remotePaused && phase=="RECOVER" && gestureToken==recoveryToken}
         if(known) GestureService.home(validRecovery) else GestureService.closeGame(validRecovery) {closed ->
             worker.post {if(alive) report("Khởi động lại qua Cài đặt Android: đã buộc dừng=$closed")}
         }
@@ -347,7 +353,7 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
             popupAbsentFrames++
             if(popupAbsentFrames<2) return
             val covered=now()-popupAt
-            until+=covered;group?.defer(covered)
+            until+=covered;
             report("Đã xác nhận popup $popupKey đóng; tiếp tục bước $phase")
             popupKey=null;popupFrames=0;popupTapped=false;popupAbsentFrames=0;persist()
         }
@@ -374,6 +380,14 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
         if (blocked=="COOLDOWN") { recover(true); return }
         val preview = isScreen("NEXT") && isScreen("PREVIEW")
         val village = !preview && isScreen("BATTLE")
+        if(remoteReobserve) {
+            if(!preview&&!village&&!isScreen("ACTIVE")&&!isScreen("SURRENDER")&&!isScreen("RETURN")&&!isScreen("FIND")&&!isScreen("ATTACK")){if(now()>=reobserveUntil){remoteReobserve=false;diagnostic("Không nhận lại được màn sau khi tiếp tục");recover(false)};return}
+            remoteReobserve=false
+            if(preview&&(engaged||ownsBattle)){manualQueue=null;selected=false;phase="NAV";engaged=false;ownsBattle=false;report("Đã trở về màn xem nhà trong lúc tạm dừng; đọc lại tài nguyên")}
+            if(village&&phase!="RETURN"){manualQueue=null;selected=false;phase="NAV";engaged=false;ownsBattle=false;resultSeen=false;zoomed=false;pending=null;until=now()+90000;report("Đã nhận lại làng; bỏ tiến độ trận cũ trước khi tìm tiếp");persist()}
+            if(!preview&&!village&&!ownsBattle&&(isScreen("ACTIVE")||isScreen("SURRENDER"))){phase="RESULT";until=now()+180000;report("Đang trong trận ngoài tiến độ đã lưu; chỉ chờ kết quả");persist()}
+        }
+        if(village&&phase!="RETURN"&&!atVillage())return
         if (phase != "RETURN" && !preview && isScreen("RETURN")) {
             resultSeen = true; phase = "RETURN"; until = now() + 45000
             tap(requireNotNull(config.anchor("RETURN")).point, "Về làng"); return
@@ -383,10 +397,9 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
                 if (resultSeen && engaged && ownsBattle) complete++
                 else report("Trận trước/gián đoạn được ghi riêng, không tăng bộ đếm")
                 report("Đã về làng; hoàn tất $complete/$limit")
-                persist()
-                if (limit > 0 && complete >= limit) { stop("Đã hoàn tất $complete trận và về làng."); return }
                 phase = "NAV"; engaged = false; ownsBattle=false; resultSeen = false; failures = 0; zoomed = false
                 pending = null; until = now() + 90000; persist()
+                if(!atVillage())return
             } else if (now() >= until) recover(false)
             return
         }
@@ -448,7 +461,7 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
                 if (ScriptRules.qualifies(values,limits)) {
                     report("Nhà đạt ngưỡng; dùng A–B cố định")
                     ownsBattle=true
-                    group=null;unit = 0; spellPhase = false; speedUsed = false; ability = 0;abilityPending=null;abilityObserveUntil=0
+                    manualQueue=null;selected=false;unit = 0; spellPhase = false; speedUsed = false; ability = 0;abilityPending=null;abilityObserveUntil=0
                     val x = config.size.x / 2; val y = config.size.y / 2
                     move(ScriptPoint(x,y), ScriptPoint(x,(y-config.up).coerceAtLeast(40)), "Camera lên", "CAMERA_LEFT")
                 } else next(pixels)
@@ -466,25 +479,6 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
             val x = config.size.x / 2; val y = config.size.y / 3
             move(ScriptPoint(x,y), ScriptPoint(x,(y+config.down).coerceAtMost(config.size.y*3/4)), "Camera phép xuống", "SELECT")
             spellPhase = true; unit = 0; resetUnit(); return
-        }
-        if (phase == "ABILITIES") {
-            val heroes = army.filter { it.kind == 1 }
-            abilityPending?.let { hero ->
-                val state=slot(pixels,hero)
-                if(state?.get(3)==1) {report("Đã xác nhận kỹ năng ${hero.name}");abilityPending=null;ability++;abilityObserveUntil=0}
-                else if(now()>=until) {diagnostic("Chưa xác nhận kỹ năng ${hero.name}: ${state?.toList()}",hero);abilityPending=null;ability++;abilityObserveUntil=0}
-                return
-            }
-            if (ability < heroes.size) {
-                val hero = heroes[ability]
-                val state = slot(pixels, hero)
-                if(abilityObserveUntil==0L) abilityObserveUntil=now()+6000
-                if (state != null && state[2] == 1 && state[3] == 0) {
-                    abilityPending=hero;until=now()+6000;tap(hero.source, "Kỹ năng ${hero.name}")
-                } else if(state?.get(3)==1) {report("Kỹ năng ${hero.name} đã dùng");ability++;abilityObserveUntil=0}
-                else if(now()>=abilityObserveUntil) {diagnostic("Bỏ kỹ năng ${hero.name}: ${state?.toList()}",hero);ability++;abilityObserveUntil=0}
-            } else { phase = "SPELL_CAMERA"; nextAt = now() + 650 }
-            return
         }
         if (phase == "RESULT") {
             if(village) {
@@ -510,116 +504,69 @@ internal class ScriptRunner(private val context: Context, private val config: Sc
         tap(requireNotNull(config.anchor("NEXT")).point, "Tiếp theo")
     }
     private fun resetUnit() { before = -1; initial = -1; used = 0; retry = 0; dragPass=0;pendingSpellCount=1; selectedAt = 0; sourceIndex=0; stableSlot = null; slotFrames = 0; until = now()+8000 }
-    private fun slot(pixels: ByteBuffer, u: ScriptUnit, source: ScriptPoint=u.source) = Native.readSlot(pixels, config.size.x, config.size.y,
-        stride, card, source.x, u.model, u.kind, profile.digits)
-    private fun advance(reason: String) {
-        report(reason); unit++; phase = "SELECT"; resetUnit(); persist()
+    private var manualQueue:CoordinateQueue?=null
+    private var selected=false
+    private var selecting=false
+    private var manualInFlight=false
+    private fun mono()=android.os.SystemClock.elapsedRealtime()
+    private fun deploy(pixels:ByteBuffer,preview:Boolean,active:Boolean) {
+        if(!preview && !active) {if(now()>=until) recover(false);return}
+        if(manualQueue==null) manualQueue=CoordinateQueue(activeUnits)
+        pumpCoordinates()
     }
-    private fun deploy(pixels: ByteBuffer, preview: Boolean, active: Boolean) {
-        if (!preview && !active) { if (now() >= until) recover(false); return }
-        group?.let {observeGroup(pixels,it);return}
-        if (unit >= activeUnits.size) {
-            if (!spellPhase) { phase = "ABILITIES"; nextAt = now()+3000; report("Đã xử lý đội hình; đợi 3 giây trước kỹ năng") }
-            else {
-                if (!engaged && preview) { diagnostic("Không ô nào triển khai thành công"); next(pixels); return }
-                phase = "RESULT"; until = now()+180000; report("Đã xử lý phép; chờ kết quả tối đa 3 phút")
-            }
-            persist(); return
-        }
-        val u = activeUnits[unit]
-        if(!spellPhase && phase=="SELECT" && selectedAt==0L && DeploymentBatch.eligible(u)) {
-            val members=activeUnits.drop(unit).takeWhile(DeploymentBatch::eligible).take(4)
-            group=DeploymentBatch(members,now());phase="GROUP_READ"
-            report("Chuẩn bị xác nhận nhóm: ${members.joinToString {it.name}}")
-            observeGroup(pixels,requireNotNull(group));return
-        }
-        val sources=if(u.kind==2) listOf(u.source)+u.sources else listOf(u.source)
-        val source=sources[sourceIndex]
-        val state = slot(pixels, u,source)
-        if (phase == "SELECT" && selectedAt == 0L) {
-            if (state == null || state[4] != 1) {
-                if (now() >= until) { diagnostic("Không khớp ô ${u.name}: ${state?.toList()}"); advance("Bỏ ô ${u.name}") }
-                return
-            }
-
-            ScriptLibrary(context,config.size).seen(u,now())
-            selectedAt = now(); tap(source, "Chọn ${u.name} · ô ${sourceIndex+1}", u.delay); return
-        }
-        if (state == null) {
-            if (now() >= until) { diagnostic("Không đọc được ô ${u.name}"); advance("Bỏ phần còn lại ${u.name}") }
+    private fun pumpCoordinates() {
+        if(!alive || remotePaused || remoteReobserve || busy || popupKey!=null || !GestureService.inGame || toolPausedAt!=0L || phase !in listOf("SELECT","DEPLOY")) return
+        val q=manualQueue ?: return
+        val skill=q.firstSkill()
+        if(skill!=null && skill.due<=mono()) {
+            q.consumeSkill(skill);selected=false
+            coordinateGesture(skill.unit.source,null,0,"Kỹ năng ${skill.unit.name}; trễ=${mono()-skill.due} ms") {_->}
             return
         }
-        if (u.kind == 1 || u.kind == 3) {
-            if (phase == "VERIFY") {
-                if (state[1] == 1 || state[2] == 1) advance("Đã xác nhận ${u.name} xuống sân")
-                else if (now() >= until) { diagnostic("Chưa xác nhận ${u.name} xuống sân"); advance("Bỏ ô ${u.name}") }
-            } else {
-                if (state[1] == 1 || state[2] == 1) { advance("${u.name} đã xuống sân"); return }
-                phase = "VERIFY"; until = now()+6000; tap(requireNotNull(u.a), "Thả ${u.name}", u.delay)
-            }
-            return
+        if(now()<nextAt) {worker.postDelayed(::pumpCoordinates,minOf(nextAt-now(),skill?.let {(it.due-mono()).coerceAtLeast(1)} ?: Long.MAX_VALUE).coerceAtLeast(1));return}
+        if(q.done) {
+            manualQueue=null;selected=false
+            if(!spellPhase) {phase="SPELL_CAMERA";nextAt=now();report("Đã gửi hết thao tác đội hình và kỹ năng; chuyển camera phép")}
+            else {phase="RESULT";until=now()+180000;report("Đã gửi hết thao tác phép; chờ kết quả")}
+            persist();return
         }
-        val count = state[0]
-        if (count < 0) {
-            if (now() >= until) { diagnostic("Không đọc rõ số ${u.name}: ${state.toList()}"); advance("Bỏ phần còn lại ${u.name}") }
-            return
+        val drop=q.current ?: run {q.firstSkill()?.let {worker.postDelayed(::pumpCoordinates,(it.due-mono()).coerceAtLeast(1))};return}
+        val cost=(if(selected) 0L else 45L+actionDelay(drop.unit.delay))+(if(drop.to==null) 45L else 650L+drop.unit.dragMs)+100
+        if(q.shouldWait(mono(),cost)) {worker.postDelayed(::pumpCoordinates,(q.firstSkill()!!.due-mono()).coerceAtLeast(1));return}
+        if(!selected) {
+            selecting=true
+            coordinateGesture(drop.unit.source,null,0,"Chọn ${drop.unit.name} cho lượt ${drop.ordinal}") {ok->
+                selecting=false
+                if(ok) {selected=true;nextAt=now()+actionDelay(drop.unit.delay)}
+                else {q.completed(mono(),false);selected=false}
+            };return
         }
-        val evidence=listOf(count,state[4])
-        slotFrames = if (stableSlot == evidence) slotFrames+1 else 1
-        stableSlot = evidence
-        if (slotFrames < 2) {
-            if(now()>=until) {diagnostic("Số ${u.name} không ổn định giữa các ảnh: ${state.toList()}");advance("Bỏ phần còn lại ${u.name}")}
-            return
+        manualInFlight=true
+        coordinateGesture(drop.point,drop.to,drop.unit.dragMs,"Gửi ${drop.unit.name} ${drop.ordinal}; giữ=${if(drop.to!=null) 650 else 0} kéo=${if(drop.to!=null) drop.unit.dragMs else 0} ms; điểm=${drop.point}") {ok->
+            manualInFlight=false;q.completed(mono(),ok);selected=false
+            val wait=if(drop.unit.kind==2) drop.unit.targets.getOrNull(drop.ordinal-1)?.delay?.takeIf {it>0} ?: drop.unit.delay else drop.unit.delay
+            nextAt=now()+actionDelay(wait)
         }
-        if (initial < 0) {
-            val counts=sources.map {slot(pixels,u,it)?.get(0) ?: -1}
-            if(counts.any {it<0}) {
-                if(now()>=until) {diagnostic("Không đọc rõ các ô nguồn ${u.name}: $counts");advance("Bỏ loại ${u.name}")}
-                return
-            }
-            initial=counts.sum()
-        }
-        val goal = min(initial, if (u.kind == 2) min(u.amount,u.targets.sumOf { it.amount }) else u.amount)
-        if (phase == "VERIFY") {
-            val dropped=ScriptRules.deployedCount(before,count)
-            if(dropped==null) {
-                if(now()>=until) {diagnostic("Số ${u.name} tăng bất thường: trước=$before còn=$count; không kéo tiếp");advance("Bỏ phần còn lại ${u.name}")}
-                return
-            }
-            if (dropped > 0) {
-                if(u.kind==2 && dropped>pendingSpellCount) {
-                    diagnostic("${u.name}: giảm $dropped vượt lô $pendingSpellCount; bỏ phần còn lại để tránh thả nhầm")
-                    advance("Bỏ phần còn lại ${u.name}");return
-                }
-                if(u.kind==2 && dropped<pendingSpellCount && now()<until) return
-                used += dropped; report("${u.name}: trước=$before còn=$count lượt này=$dropped đã dùng=$used/$goal")
-                if(u.kind==2 && dropped<pendingSpellCount) report("Lô ${u.name} thiếu ${pendingSpellCount-dropped}; bổ sung tại cùng điểm trước khi đi tiếp")
-                if(u.kind==0 && used>goal) diagnostic("${u.name}: lượt kéo đã thả vượt mục tiêu ${used-goal} quân; dừng ô này")
-                retry = 0; phase = "DEPLOY"; persist()
-            } else if (now() < until) return
-            else if (retry++ >= 1) {
-                diagnostic("Số ${u.name} không giảm sau ${if(u.kind==0) "hai lượt kéo ngược chiều" else "hai lần chạm"}: trước=$before còn=$count"); advance("Bỏ phần còn lại ${u.name}"); return
-            } else phase = "DEPLOY"
-        }
-        if(count==0 && used<goal && sourceIndex+1<sources.size) {
-            sourceIndex++;selectedAt=0;before=-1;retry=0;slotFrames=0;stableSlot=null
-            phase="SELECT";until=now()+8000;report("${u.name}: chuyển ô nguồn ${sourceIndex+1}, đã dùng $used/$goal");persist();return
-        }
-        if (used >= goal || count == 0) { advance("Hoàn tất ${u.name}: $used/$goal"); return }
-        if(u.isLine) {dragTroops(u,count,goal);return}
-        val batch=requireNotNull(ScriptRules.spellBatch(u.targets,used,count,goal-used))
-        val target=batch.target.point
-        pendingSpellCount=batch.count
-        before = count; phase = "VERIFY"; until = now()+4000; slotFrames = 0; stableSlot = null
-        val delay=batch.target.delay.takeIf {it>0} ?: u.delay
-        report("Lô phép ${u.name}: $pendingSpellCount tại $target; trước=$count; đã dùng=$used/$goal")
-        sendBatch(List(pendingSpellCount) {i ->BatchAction(target,"Thả ${u.name} ${used+i+1}/$goal",delay)}) {}
+    }
+    private fun coordinateGesture(from:ScriptPoint,to:ScriptPoint?,duration:Int,label:String,finished:(Boolean)->Unit) {
+        report(label);val token=beginGesture(10000L+duration+650)
+        val callback:(Boolean)->Unit={ok->worker.post {
+            if(!alive || token!=gestureToken) return@post
+            busy=false;report("${if(ok) "Android hoàn tất" else "Bỏ thao tác bị ngắt"}: $label")
+            finished(ok);persist()
+            if(!ok && !GestureService.inGame && !GestureService.inTool && !GestureService.toolVisible) recover(true)
+            else worker.post(::pumpCoordinates)
+        }}
+        val valid={alive && token==gestureToken}
+        if(to==null) GestureService.tap(from.x.toFloat(),from.y.toFloat(),valid,callback)
+        else GestureService.holdAndDrag(from.x.toFloat(),from.y.toFloat(),to.x.toFloat(),to.y.toFloat(),duration,valid,callback)
     }
     companion object {
         @Volatile var current: ScriptRunner? = null
         @Volatile var status = "Chưa chạy kịch bản điểm chạm"
-        fun start(context: Context, config: ScriptConfig, limit: Int, limits: IntArray, resume: Boolean = false) {
+        fun start(context: Context, config: ScriptConfig, limit: Int, limits: IntArray, resume: Boolean = false, restore:Boolean=false) {
             check(current == null)
+            RemoteHub.init(context);if(!restore)RemoteHub.localStart()
             current = ScriptRunner(context.applicationContext, ScriptConfig(context.applicationContext,config.profileId), limit, limits.copyOf(), resume)
         }
     }

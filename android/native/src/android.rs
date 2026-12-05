@@ -2,23 +2,11 @@ use crate::{digits, image, Frame, Rect};
 use crate::image::Mapping;
 
 const DIGIT_SAMPLES: &[u8] = include_bytes!("../calibration/s21-vi/loot-digits.bin");
-use crate::cards;
+
 use jni::objects::{JByteArray, JByteBuffer, JClass, JIntArray};
 use jni::sys::{jbyteArray, jint, jintArray};
 use jni::JNIEnv;
 use std::ptr::null_mut;
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_lootfinder_Native_samePortrait(
-    env: JNIEnv,
-    _class: JClass,
-    model: JByteArray,
-    sample: JByteArray,
-    hero: jni::sys::jboolean,
-) -> jni::sys::jboolean {
-    env.convert_byte_array(&model).ok().zip(env.convert_byte_array(&sample).ok())
-        .is_some_and(|(model, sample)| cards::same_portrait(&model, &sample, hero != 0)) as jni::sys::jboolean
-}
 
 fn rects<const N: usize>(env: &JNIEnv, array: &JIntArray) -> Option<[Rect; N]> {
     if env.get_array_length(array).ok()? != (N * 4) as i32 {
@@ -91,55 +79,6 @@ pub extern "system" fn Java_io_github_lootfinder_Native_buttonModel(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_lootfinder_Native_troopBounds(
-    env: JNIEnv,
-    _class: JClass,
-    rgba: JByteBuffer,
-    width: jint,
-    height: jint,
-    stride: jint,
-    x: jint,
-    y: jint,
-    card_bounds: JIntArray,
-) -> jintArray {
-    (|| {
-        let frame = frame(&env, &rgba, width, height, stride)?;
-        let [area] = rects(&env, &card_bounds)?;
-        let rect = if let Some(mapping) = Mapping::cards(&frame, area) {
-            let (x, y) = mapping.from_source(x, y);
-            mapping.rect_to_source(cards::bounds_at(&mapping.view(&frame), x, y)?)
-        } else if frame.size() == (2400, 1080) {
-            cards::bounds_at(&frame, x.try_into().ok()?, y.try_into().ok()?)?
-        } else {
-            return None;
-        };
-        let result = env.new_int_array(4).ok()?;
-        env.set_int_array_region(&result, 0, &[rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32]).ok()?;
-        Some(result.into_raw())
-    })().unwrap_or(null_mut())
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_lootfinder_Native_refineCard(
-    env: JNIEnv,
-    _class: JClass,
-    rgba: JByteBuffer,
-    width: jint,
-    height: jint,
-    stride: jint,
-    bounds: JIntArray,
-) -> jintArray {
-    (|| {
-        let frame = frame(&env, &rgba, width, height, stride)?;
-        let [rough] = rects(&env, &bounds)?;
-        let card = cards::refine_card(&frame, rough)?;
-        let result = env.new_int_array(4).ok()?;
-        env.set_int_array_region(&result, 0, &[card.x as i32, card.y as i32, card.w as i32, card.h as i32]).ok()?;
-        Some(result.into_raw())
-    })().unwrap_or(null_mut())
-}
-
-#[no_mangle]
 pub extern "system" fn Java_io_github_lootfinder_Native_findSample(
     env: JNIEnv,
     _class: JClass,
@@ -163,28 +102,11 @@ pub extern "system" fn Java_io_github_lootfinder_Native_findSample(
             0 => crate::screens::matches_marker(&frame, area, &model).then_some(area)?,
             1 => image::matching_button(&model, &image::button_signature(&frame, area)?).then_some(area)?,
             2 => crate::screens::find_return_area(&frame, area, &model)?,
-            _ => {
-                let [card] = rects(&env, &card_bounds)?;
-                let mapping = Mapping::cards(&frame, card)?;
-                let (near_x, _) = mapping.from_source(area.x as i32, area.y as i32);
-                mapping.rect_to_source(cards::calibration_card(&mapping.view(&frame), kind, &model, near_x)?)
-            }
+            _ => return None,
         };
         let result = env.new_int_array(4).ok()?;
         env.set_int_array_region(&result, 0, &[found.x as i32, found.y as i32, found.w as i32, found.h as i32]).ok()?;
         Some(result.into_raw())
-    })().unwrap_or(null_mut())
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_lootfinder_Native_defaultHero(
-    env: JNIEnv,
-    _class: JClass,
-    index: jint,
-) -> jbyteArray {
-    (|| {
-        let model = cards::DEFAULT_HEROES.get(usize::try_from(index).ok()?)?;
-        Some(env.byte_array_from_slice(*model).ok()?.into_raw())
     })().unwrap_or(null_mut())
 }
 
@@ -221,30 +143,6 @@ pub extern "system" fn Java_io_github_lootfinder_Native_readLoot(
         samples.extend_from_slice(DIGIT_SAMPLES);
         let values = areas.map(|r| digits::loot_value(&frame, r, &samples).unwrap_or(-1));
         let result = env.new_int_array(3).ok()?;
-        env.set_int_array_region(&result, 0, &values).ok()?;
-        Some(result.into_raw())
-    })().unwrap_or(null_mut())
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_lootfinder_Native_readSlot(
-    env: JNIEnv, _class: JClass, rgba: JByteBuffer, width: jint, height: jint,
-    stride: jint, card_bounds: JIntArray, x: jint, model: JByteArray, kind: jint, samples: JByteArray,
-) -> jintArray {
-    (|| {
-        let frame = frame(&env, &rgba, width, height, stride)?;
-        let [area] = rects(&env, &card_bounds)?;
-        let mapping = Mapping::cards(&frame, area)?;
-        let view = mapping.view(&frame);
-        let (cx, _) = mapping.from_source(x, area.y as i32);
-        let left = usize::try_from(cx.checked_sub(67)?).ok()?;
-        if left + 150 >= view.size().0 { return None; }
-        let model = env.convert_byte_array(&model).ok()?;
-        if model.len() != image::BUTTON_BYTES { return None; }
-        let mut samples = env.convert_byte_array(&samples).ok()?;
-        samples.extend_from_slice(DIGIT_SAMPLES);
-        let values = cards::observe_fixed(&view, &model, left, kind, &samples);
-        let result = env.new_int_array(values.len() as i32).ok()?;
         env.set_int_array_region(&result, 0, &values).ok()?;
         Some(result.into_raw())
     })().unwrap_or(null_mut())
