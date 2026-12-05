@@ -31,7 +31,7 @@ In another shell set `BACKEND_URL=http://localhost:4000`, then `npm run dev --wo
 
 Start/resume/photo commands expire after two minutes. Stops and configuration survive an extended disconnect. UUID command journals prevent retries from replaying gestures. A local Stop fences older remote Starts. Stop now blocks new gestures and waits for the current gesture to settle; Resume re-observes the screen. Stop after battle continues to the village, or pauses before entering a new battle if none is underway. Process recovery preserves the two-minute game cooldown and does not replay an uncertain deployment.
 
-Device heartbeat: 30 seconds with WebSocket wakeups; dashboard fallback polling: 15 seconds, coalesced realtime refresh. Render Free can cold-start, so first pairing/login may take about a minute. Background connectivity depends on Android allowing the app/accessibility service to remain active. Device credentials can be revoked independently from the dashboard.
+Device heartbeat: 30 seconds with WebSocket wakeups; dashboard fallback polling: 15 seconds, coalesced realtime refresh. Render Free can cold-start, so first pairing/login may take about a minute. Background connectivity depends on Android allowing the app/accessibility service to remain active. Device credentials can be revoked independently from the dashboard. Configuration submitted while idle also waits until a running controller confirms the village.
 
 Photos are captured only on errors or explicit requests, compressed to at most 512 KiB, kept at most 50 per device and seven days. The offline outbox uses the same cap. Logs keep seven days / 10,000 entries per device. No continuous screenshot stream.
 

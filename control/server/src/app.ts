@@ -8,7 +8,7 @@ import {Store,Problem} from './store.js';
 import {token,hash} from './auth.js';
 export async function buildApp(store:Store,webOrigin:string) {
  const app=Fastify({logger:{redact:['req.headers.authorization','req.headers.cookie','body.password','body.credential']},bodyLimit:600*1024,trustProxy:(_address,hop)=>hop===0});
- await app.register(rateLimit,{max:120,timeWindow:'1 minute'});
+ await app.register(rateLimit,{max:300,timeWindow:'1 minute'});
  const tickets=new Map<string,{role:'admin'|'device';id:string;digest:string;expires:number}>();
  const clients=new Set<{socket:WebSocket;role:'admin'|'device';id:string;digest:string}>();
  const wss=new WebSocketServer({noServer:true,maxPayload:8192});
