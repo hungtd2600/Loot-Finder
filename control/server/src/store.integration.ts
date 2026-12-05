@@ -50,6 +50,10 @@ test('real TiDB: pairing, durable commands, isolation, replay, photo retention, 
   await db.execute('UPDATE device_photos SET received_at=? WHERE id=?',[Date.now()-8*86400000,first!.id]);
   await assert.rejects(store.image(a.id,first!.id),/hết hạn/);
   await store.prunePhotos(a.id);assert.equal((await store.photos(a.id)).length,49);
+  const [offline]=await rows<{id:string}>(db,'SELECT id FROM device_photos WHERE device_id=? LIMIT 1',[a.id]);
+  await db.execute('UPDATE device_photos SET captured_at=? WHERE id=?',[Date.now()-8*86400000,offline!.id]);
+  await assert.rejects(store.image(a.id,offline!.id),/hết hạn/);
+  assert.equal((await store.photos(a.id)).length,48);await store.prunePhotos(a.id);
   await store.revoke(a.id);assert.equal(await store.authenticate(a.credential,true),null);
  }finally {
   for(const id of ids){for(const table of ['commands','device_events','device_photos','run_sessions'])await db.execute(`DELETE FROM ${table} WHERE device_id=?`,[id]);await db.execute("DELETE FROM devices WHERE id=? AND name LIKE 'QA - %'",[id]);}

@@ -108,10 +108,10 @@ export class Store {
    await this.prunePhotos(id,db);return {id:photoId};
   });
  }
- async photos(id:string){return rows(this.db,'SELECT id,captured_at AS capturedAt,received_at AS receivedAt,session_id AS sessionId,phase,reason,bytes FROM device_photos WHERE device_id=? AND received_at>? ORDER BY received_at DESC,id DESC LIMIT 50',[id,Date.now()-RETENTION_MS]);}
- async image(deviceId:string,id:string){const [r]=await rows<{image:Buffer}>(this.db,'SELECT image FROM device_photos WHERE id=? AND device_id=? AND received_at>?',[id,deviceId,Date.now()-RETENTION_MS]);if(!r)throw new Problem(404,'Ảnh không tồn tại hoặc đã hết hạn');return r.image;}
+ async photos(id:string){const cutoff=Date.now()-RETENTION_MS;return rows(this.db,'SELECT id,captured_at AS capturedAt,received_at AS receivedAt,session_id AS sessionId,phase,reason,bytes FROM device_photos WHERE device_id=? AND received_at>? AND captured_at>? ORDER BY received_at DESC,id DESC LIMIT 50',[id,cutoff,cutoff]);}
+ async image(deviceId:string,id:string){const cutoff=Date.now()-RETENTION_MS;const [r]=await rows<{image:Buffer}>(this.db,'SELECT image FROM device_photos WHERE id=? AND device_id=? AND received_at>? AND captured_at>?',[id,deviceId,cutoff,cutoff]);if(!r)throw new Problem(404,'Ảnh không tồn tại hoặc đã hết hạn');return r.image;}
  async prunePhotos(deviceId:string,db:Pool|PoolConnection=this.db) {
-  await db.execute('DELETE FROM device_photos WHERE device_id=? AND received_at<=?',[deviceId,Date.now()-RETENTION_MS]);
+  const cutoff=Date.now()-RETENTION_MS;await db.execute('DELETE FROM device_photos WHERE device_id=? AND (received_at<=? OR captured_at<=?)',[deviceId,cutoff,cutoff]);
   const old=await rows<{id:string}>(db,`SELECT id FROM device_photos WHERE device_id=? ORDER BY received_at DESC,id DESC LIMIT 1000 OFFSET ${PHOTO_COUNT} FOR UPDATE`,[deviceId]);
   for(const r of old) await db.execute('DELETE FROM device_photos WHERE id=?',[r.id]);
  }
