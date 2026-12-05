@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: loot-finder-api
+    runtime: node
+    plan: free
+    region: singapore
+    rootDir: control
+    buildCommand: npm ci --include=dev && npm run migrate --workspace @loot/server
+    startCommand: npm start --workspace @loot/server
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 24
+      - key: DB_TLS
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: PUBLIC_WEB_ORIGIN
+        sync: false

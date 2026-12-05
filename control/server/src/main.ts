@@ -1,0 +1,11 @@
+import './env.js';
+import {connect} from './db.js';
+import {Store} from './store.js';
+import {buildApp} from './app.js';
+const db=connect(),store=new Store(db);
+const origin=process.env.PUBLIC_WEB_ORIGIN;if(!origin)throw new Error('PUBLIC_WEB_ORIGIN is required');
+const app=await buildApp(store,origin);
+await store.cleanup();const cleanup=setInterval(()=>void store.cleanup().catch(e=>app.log.error(e,'Cleanup failed')),3600000);cleanup.unref();
+app.addHook('onClose',async()=>{clearInterval(cleanup);await db.end();});
+await app.listen({host:'0.0.0.0',port:Number(process.env.PORT??4000)});
+for(const signal of ['SIGTERM','SIGINT'] as const)process.on(signal,()=>void app.close().then(()=>process.exit(0)));

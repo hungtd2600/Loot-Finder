@@ -1,0 +1,23 @@
+{
+  "name": "@loot/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "migrate": "tsx src/migrate.ts",
+    "test": "tsx --test src/*.test.ts",
+    "check": "tsc --noEmit",
+    "bootstrap": "tsx src/bootstrap.ts"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/rate-limit": "^11.3.0",
+    "@loot/shared": "1.0.0",
+    "dotenv": "^18.0.10",
+    "fastify": "^5.12.8",
+    "mysql2": "^3.26.1",
+    "ws": "^8.23.1"
+  }
+}

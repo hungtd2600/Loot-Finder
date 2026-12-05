@@ -10,3 +10,10 @@
 /android/*.apk
 __pycache__/
 *.py[cod]
+node_modules/
+.next/
+dist/
+.env.*
+!.env.example
+.vercel/
+*.tsbuildinfo

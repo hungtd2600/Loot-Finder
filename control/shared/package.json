@@ -1,0 +1,1 @@
+{"name":"@loot/shared","version":"1.0.0","private":true,"type":"module","exports":"./src/protocol.ts","scripts":{"test":"tsx --test src/*.test.ts","check":"tsc --noEmit"},"dependencies":{"zod":"^4.6.7"}}
