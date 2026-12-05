@@ -4,7 +4,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {type Command,type Telemetry,createCommand,expiration,isControl,mayAcknowledge,RETENTION_MS,PHOTO_COUNT,PHOTO_BYTES} from '@loot/shared';
 import {rows,transaction,json} from './db.js';
-import {hash,token,checkPassword} from './auth.js';
+import {hash,token,checkPassword,passwordHash} from './auth.js';
 
 export class Problem extends Error {constructor(public status:number,message:string){super(message);}}
 interface DeviceRow {id:string;name:string;model:string;created_at:number;last_seen:number|null;revoked_at:number|null;revision:number;telemetry:unknown;}
@@ -12,23 +12,44 @@ interface CommandRow {id:string;device_id:string;revision:number;type:Command['t
 function command(r:CommandRow):Command {return {id:r.id,deviceId:r.device_id,revision:Number(r.revision),type:r.type,sessionId:r.session_id,config:json(r.config),createdAt:Number(r.created_at),expiresAt:r.expires_at===null?null:Number(r.expires_at),state:r.state,message:r.message};}
 export function photoValid(image:Buffer) {return image.length>=4&&image.length<=PHOTO_BYTES&&image[0]===0xff&&image[1]===0xd8&&image.at(-2)===0xff&&image.at(-1)===0xd9;}
 export class Store {
- constructor(public db:Pool) {}
- async login(email:string,password:string) {
-  const [owner]=await rows<{password_hash:string}>(this.db,'SELECT password_hash FROM admins WHERE id=? AND email=?',['owner',email]);
-  // A dummy scrypt keeps the expensive operation on the nonexistent-account path, too.
-  const record=owner?.password_hash??'00000000000000000000000000000000:'+ '00'.repeat(64);
-  const ok=await checkPassword(password,record);
-  if(!owner||!ok) throw new Problem(401,'Email hoặc mật khẩu không đúng');
-  const value=token();await this.db.execute('INSERT INTO admin_sessions(digest,expires_at) VALUES(?,?)',[hash(value),Date.now()+7*86400000]);
-  return value;
+ constructor(public db:Pool,private readonly ownerId='owner') {}
+ async login(identifier:string,password:string) {
+  return transaction(this.db,async db=>{
+   // Lock the account through session creation so an old-password login cannot
+   // race password rotation and create a valid session after revocation.
+   const normalized=identifier.trim().toLowerCase();
+   const [owner]=await rows<{password_hash:string}>(db,'SELECT password_hash FROM admins WHERE id=? AND (username=? OR email=?) FOR UPDATE',[this.ownerId,normalized,normalized]);
+   const record=owner?.password_hash??'00000000000000000000000000000000:'+ '00'.repeat(64);
+   const ok=await checkPassword(password,record);
+   if(!owner||!ok) throw new Problem(401,'Tên đăng nhập hoặc mật khẩu không đúng');
+   const value=token();await db.execute('INSERT INTO admin_sessions(digest,expires_at,admin_id) VALUES(?,?,?)',[hash(value),Date.now()+7*86400000,this.ownerId]);
+   return value;
+  });
+ }
+ async account() {
+  const [owner]=await rows<{username:string}>(this.db,'SELECT username FROM admins WHERE id=?',[this.ownerId]);
+  if(!owner)throw new Problem(401,'Cần đăng nhập');return owner;
+ }
+ async changePassword(credential:string,currentPassword:string,newPassword:string) {
+  if(newPassword.length<12||newPassword.length>256)throw new Problem(400,'Mật khẩu mới cần từ 12 đến 256 ký tự');
+  const nextHash=await passwordHash(newPassword);
+  await transaction(this.db,async db=>{
+   const [owner]=await rows<{password_hash:string}>(db,'SELECT password_hash FROM admins WHERE id=? FOR UPDATE',[this.ownerId]);
+   const [session]=await rows(db,'SELECT digest FROM admin_sessions WHERE digest=? AND admin_id=? AND expires_at>? FOR UPDATE',[hash(credential),this.ownerId,Date.now()]);
+   if(!owner||!session)throw new Problem(401,'Phiên đăng nhập đã hết hạn; hãy đăng nhập lại');
+   if(!await checkPassword(currentPassword,owner.password_hash))throw new Problem(400,'Mật khẩu hiện tại không đúng');
+   if(await checkPassword(newPassword,owner.password_hash))throw new Problem(400,'Mật khẩu mới cần khác mật khẩu hiện tại');
+   await db.execute('UPDATE admins SET password_hash=? WHERE id=?',[nextHash,this.ownerId]);
+   await db.execute('DELETE FROM admin_sessions WHERE admin_id=?',[this.ownerId]);
+  });
  }
  async authenticate(value:string,device=false):Promise<string|null> {
   if(device){const [r]=await rows<{id:string}>(this.db,'SELECT id FROM devices WHERE token_hash=? AND revoked_at IS NULL',[hash(value)]);return r?.id??null;}
-  const [r]=await rows<{digest:string}>(this.db,'SELECT digest FROM admin_sessions WHERE digest=? AND expires_at>?',[hash(value),Date.now()]);return r?'owner':null;
+  const [r]=await rows<{digest:string}>(this.db,'SELECT digest FROM admin_sessions WHERE digest=? AND admin_id=? AND expires_at>?',[hash(value),this.ownerId,Date.now()]);return r?this.ownerId:null;
  }
- async logout(value:string){await this.db.execute('DELETE FROM admin_sessions WHERE digest=?',[hash(value)]);}
+ async logout(value:string){await this.db.execute('DELETE FROM admin_sessions WHERE digest=? AND admin_id=?',[hash(value),this.ownerId]);}
  async authorizedDigest(digest:string,role:'device'|'admin') {
-  const list=role==='device'?await rows(this.db,'SELECT id FROM devices WHERE token_hash=? AND revoked_at IS NULL',[digest]):await rows(this.db,'SELECT digest FROM admin_sessions WHERE digest=? AND expires_at>?',[digest,Date.now()]);
+  const list=role==='device'?await rows(this.db,'SELECT id FROM devices WHERE token_hash=? AND revoked_at IS NULL',[digest]):await rows(this.db,'SELECT digest FROM admin_sessions WHERE digest=? AND admin_id=? AND expires_at>?',[digest,this.ownerId,Date.now()]);
   return list.length>0;
  }
  async pairing() {

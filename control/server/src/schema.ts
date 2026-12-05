@@ -8,4 +8,8 @@ export const schema = [
  `CREATE TABLE IF NOT EXISTS device_photos (id CHAR(36) PRIMARY KEY, device_id CHAR(36) NOT NULL, captured_at BIGINT NOT NULL, received_at BIGINT NOT NULL, session_id VARCHAR(100) NULL, phase VARCHAR(80) NOT NULL, reason VARCHAR(300) NOT NULL, bytes INT NOT NULL, image MEDIUMBLOB NOT NULL, INDEX(device_id,received_at))`,
  `ALTER TABLE devices ADD COLUMN IF NOT EXISTS photo_revision BIGINT NOT NULL DEFAULT 0`,
  `CREATE TABLE IF NOT EXISTS run_sessions (device_id CHAR(36) NOT NULL, session_id VARCHAR(100) NOT NULL, started_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, completed INT NOT NULL, house INT NOT NULL, phase VARCHAR(80) NOT NULL, desired VARCHAR(20) NOT NULL, config JSON NULL, PRIMARY KEY(device_id,session_id), INDEX(device_id,updated_at))`,
+ `ALTER TABLE admins ADD COLUMN IF NOT EXISTS username VARCHAR(64) NULL`,
+ `UPDATE admins SET username='admin' WHERE id='owner' AND username IS NULL`,
+ `CREATE UNIQUE INDEX IF NOT EXISTS admins_username ON admins(username)`,
+ `ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS admin_id VARCHAR(20) NOT NULL DEFAULT 'owner'`,
 ];

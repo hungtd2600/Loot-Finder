@@ -7,7 +7,7 @@ import {createCommand,telemetry,ackSchema,eventSchema,VERSION,PHOTO_BYTES} from 
 import {Store,Problem} from './store.js';
 import {token,hash} from './auth.js';
 export async function buildApp(store:Store,webOrigin:string) {
- const app=Fastify({logger:{redact:['req.headers.authorization','req.headers.cookie','body.password','body.credential']},bodyLimit:600*1024,trustProxy:(_address,hop)=>hop===0});
+ const app=Fastify({logger:{redact:['req.headers.authorization','req.headers.cookie','body.password','body.currentPassword','body.newPassword','body.credential']},bodyLimit:600*1024,trustProxy:(_address,hop)=>hop===0});
  await app.register(rateLimit,{max:300,timeWindow:'1 minute'});
  const tickets=new Map<string,{role:'admin'|'device';id:string;digest:string;expires:number}>();
  const clients=new Set<{socket:WebSocket;role:'admin'|'device';id:string;digest:string}>();
@@ -24,8 +24,21 @@ export async function buildApp(store:Store,webOrigin:string) {
   app.log.error({err:e},'Request failed');return reply.code(503).send({error:'Dịch vụ tạm chưa sẵn sàng; thử kết nối lại'});
  });
  app.get('/health',async()=>({ok:true,version:VERSION}));
- app.post('/auth/login',{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async req=>{const v=z.object({email:z.email().max(254),password:z.string().min(1).max(256)}).strict().parse(req.body);return {token:await store.login(v.email,v.password)};});
+ app.post('/auth/login',{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async req=>{
+  const password=z.string().min(1).max(256);
+  const v=z.union([z.object({username:z.string().trim().regex(/^[a-zA-Z0-9._-]{3,32}$/),password}).strict(),z.object({email:z.email().max(254),password}).strict()]).parse(req.body);
+  return {token:await store.login('username' in v?v.username:v.email,v.password)};
+ });
  app.post('/auth/logout',async req=>{await admin(req);await store.logout(bearer(req));for(const c of clients)if(c.role==='admin'&&c.digest===hash(bearer(req)))c.socket.close(4001,'logout');return {ok:true};});
+ app.get('/auth/account',async req=>{await admin(req);return store.account();});
+ app.post('/auth/password',{config:{rateLimit:{max:5,timeWindow:'15 minutes'}}},async req=>{
+  await admin(req);
+  const value=z.object({currentPassword:z.string().min(1).max(256),newPassword:z.string().min(12).max(256)}).strict().parse(req.body);
+  await store.changePassword(bearer(req),value.currentPassword,value.newPassword);
+  // Device sockets and credentials belong to the APK and remain independent.
+  for(const c of clients)if(c.role==='admin')c.socket.close(4001,'password changed');
+  return {ok:true};
+ });
  app.get('/admin/devices',async req=>{await admin(req);return {devices:await store.devices()};});
  app.post('/admin/pairing',async req=>{await admin(req);return store.pairing();});
  app.patch<{Params:{id:string}}>('/admin/devices/:id',async req=>{await admin(req);const v=z.object({name:z.string().trim().min(1).max(100)}).strict().parse(req.body);await store.rename(id(req.params.id),v.name);notify(req.params.id);return {ok:true};});
