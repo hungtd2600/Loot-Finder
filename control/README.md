@@ -23,6 +23,10 @@ In another shell set `BACKEND_URL=http://localhost:4000`, then `npm run dev --wo
 
 ## Pair and use
 
+Sign in with username **admin** and the existing administrator password. The previous owner account is preserved with the same password and device data; email remains accepted by the backend for older clients/scripts. There is no public registration.
+
+Choose **Tài khoản → Đổi mật khẩu**, enter the current password and the new password twice (12–256 characters). Password rotation revokes all web sessions and admin WebSockets; sign in again with the new password. Paired APK credentials are separate and remain active. The generated private handoff file contains the initial password only and is not automatically updated when you change it on the website.
+
 1. Sign into the dashboard and choose **Ghép thiết bị** to create a single-use 8-digit code valid for ten minutes.
 2. In APK open **Kết nối quản trị**, enter the Render API URL, device name and code. Each device gets a separate encrypted credential; profile exports do not carry this binding to another device.
 3. Enable Loot Finder Accessibility, unlock the device and finish all required local calibration. The web lists missing requirements and leaves Start disabled until ready.
@@ -42,8 +46,9 @@ npm run check
 npm test
 npm run build --workspace @loot/web
 npm exec tsx -- --test server/src/store.integration.ts
+npm exec tsx -- --test server/src/auth.integration.ts
 ```
 
-The last command requires a real dedicated test database configured in `.env`; it creates disposable QA records and removes only its own records. Android `RemotePolicyTest` covers replay, stale revisions, expiry, local stop and configuration bounds. Opt-in debug `RemoteChecks` verifies SQLite restart durability, acknowledgement races, photo retention and Android Keystore on the connected device; it sends no gesture or network request.
+The integration commands require TiDB configured in `.env`; they create disposable QA records and remove only their own records. Auth integration scopes an internal Store to a generated QA account that cannot sign into the production owner API; it tests rotation/concurrent login without modifying the real owner's password. Android `RemotePolicyTest` covers replay, stale revisions, expiry, local stop and configuration bounds. Opt-in debug `RemoteChecks` verifies SQLite restart durability, acknowledgement races, photo retention and Android Keystore on the connected device; it sends no gesture or network request.
 
 See `IMPLEMENTATION.md` for actual deployment and handoff status. An automatic battle is deliberately outside this delivery check; the user will test farming manually.

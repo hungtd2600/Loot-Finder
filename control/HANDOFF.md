@@ -1,10 +1,14 @@
 # Bàn giao Loot Finder Control · 05/12/2026
 
+Cập nhật tài khoản 06/12: đăng nhập bằng username **admin**, mật khẩu hiện tại giữ nguyên. Vào **Tài khoản → Đổi mật khẩu**, nhập mật khẩu hiện tại và mật khẩu mới hai lần (12–256 ký tự). Đổi xong đăng nhập lại; các thiết bị đã ghép giữ kết nối. Không cần cập nhật APK cho tính năng này.
+
+Cập nhật 06/12: APK **0.5.1-resume** đã cài trên tablet và chép `Download/Loot-Finder-0.5.1-Resume.apk`, sửa vòng chờ RECOVER khiến Tiếp tục phiên không mở game. Người dùng đã tự bấm và log xác nhận vào màn xem nhà, đọc tài nguyên rồi chuyển triển khai. Chi tiết trong [kiểm tra Resume](../android/TESTING-2026-12-06-RESUME.md). Các số phiên bản/trạng thái bên dưới là bản bàn giao ban đầu 05/12.
+
 Website: <https://loot-finder-control-hungtd2600.vercel.app>
 
 API: <https://loot-finder-api.onrender.com> · health: `/health`
 
-Email quản trị: `admin@lootfinder.local`. Mật khẩu được tạo riêng và lưu trên máy tính trong `.toolchain/remote-2026-12-05/THONG-TIN-DANG-NHAP.txt`; cấu hình DB riêng trong `control/.env`. Hai file đều bị Git bỏ qua. Không có credential DB trong APK hoặc tài nguyên web.
+Username quản trị: `admin`. Mật khẩu ban đầu được tạo riêng và lưu trên máy tính trong `.toolchain/remote-2026-12-05/THONG-TIN-DANG-NHAP.txt`; cấu hình DB riêng trong `control/.env`. Sau khi người dùng đổi mật khẩu trên web, file ban đầu không tự cập nhật. Hai file đều bị Git bỏ qua. Không có credential DB trong APK hoặc tài nguyên web.
 
 ## APK
 
