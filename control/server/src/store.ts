@@ -31,14 +31,13 @@ export class Store {
   if(!owner)throw new Problem(401,'Cần đăng nhập');return owner;
  }
  async changePassword(credential:string,currentPassword:string,newPassword:string) {
-  if(newPassword.length<12||newPassword.length>256)throw new Problem(400,'Mật khẩu mới cần từ 12 đến 256 ký tự');
+  if(newPassword.length<1||newPassword.length>256)throw new Problem(400,'Mật khẩu mới không được để trống hoặc dài quá 256 ký tự');
   const nextHash=await passwordHash(newPassword);
   await transaction(this.db,async db=>{
    const [owner]=await rows<{password_hash:string}>(db,'SELECT password_hash FROM admins WHERE id=? FOR UPDATE',[this.ownerId]);
    const [session]=await rows(db,'SELECT digest FROM admin_sessions WHERE digest=? AND admin_id=? AND expires_at>? FOR UPDATE',[hash(credential),this.ownerId,Date.now()]);
    if(!owner||!session)throw new Problem(401,'Phiên đăng nhập đã hết hạn; hãy đăng nhập lại');
    if(!await checkPassword(currentPassword,owner.password_hash))throw new Problem(400,'Mật khẩu hiện tại không đúng');
-   if(await checkPassword(newPassword,owner.password_hash))throw new Problem(400,'Mật khẩu mới cần khác mật khẩu hiện tại');
    await db.execute('UPDATE admins SET password_hash=? WHERE id=?',[nextHash,this.ownerId]);
    await db.execute('DELETE FROM admin_sessions WHERE admin_id=?',[this.ownerId]);
   });

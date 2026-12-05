@@ -17,14 +17,14 @@ test('login accepts username and legacy email without accepting mixed or extra f
  }finally{await app.close();}
 });
 test('password change requires admin auth, current password and valid new length',async()=>{
- let changed=0;const fake={authenticate:async(t:string)=>t===adminToken?'owner':null,account:async()=>({username:'admin'}),changePassword:async(credential:string,current:string,next:string)=>{assert.equal(credential,adminToken);assert.equal(next,'new-password-long-enough');if(current!=='current-password')throw new Problem(400,'Mật khẩu hiện tại không đúng');changed++;}};
+ let changed=0;const fake={authenticate:async(t:string)=>t===adminToken?'owner':null,account:async()=>({username:'admin'}),changePassword:async(credential:string,current:string,next:string)=>{assert.equal(credential,adminToken);assert.equal(next,'123');if(current!=='current-password')throw new Problem(400,'Mật khẩu hiện tại không đúng');changed++;}};
  const app=await buildApp(fake as unknown as Store,'https://example.com');
- const payload={currentPassword:'current-password',newPassword:'new-password-long-enough'};
+ const payload={currentPassword:'current-password',newPassword:'123'};
  try {
   assert.equal((await app.inject({method:'POST',url:'/auth/password',payload})).statusCode,401);
   assert.equal((await app.inject({method:'POST',url:'/auth/password',headers:{authorization:`Bearer ${deviceToken}`},payload})).statusCode,401);
   const headers={authorization:`Bearer ${adminToken}`};
-  assert.equal((await app.inject({method:'POST',url:'/auth/password',headers,payload:{...payload,newPassword:'short'}})).statusCode,400);
+  for(const newPassword of ['', 'x'.repeat(257)])assert.equal((await app.inject({method:'POST',url:'/auth/password',remoteAddress:'127.0.0.2',headers,payload:{...payload,newPassword}})).statusCode,400);
   assert.equal((await app.inject({method:'POST',url:'/auth/password',headers,payload:{...payload,currentPassword:'wrong'}})).statusCode,400);
   assert.equal((await app.inject({method:'POST',url:'/auth/password',headers,payload})).statusCode,200);
   assert.equal(changed,1);assert.deepEqual((await app.inject({url:'/auth/account',headers})).json(),{username:'admin'});

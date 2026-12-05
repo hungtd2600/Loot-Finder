@@ -33,7 +33,7 @@ export async function buildApp(store:Store,webOrigin:string) {
  app.get('/auth/account',async req=>{await admin(req);return store.account();});
  app.post('/auth/password',{config:{rateLimit:{max:5,timeWindow:'15 minutes'}}},async req=>{
   await admin(req);
-  const value=z.object({currentPassword:z.string().min(1).max(256),newPassword:z.string().min(12).max(256)}).strict().parse(req.body);
+  const value=z.object({currentPassword:z.string().min(1).max(256),newPassword:z.string().min(1).max(256)}).strict().parse(req.body);
   await store.changePassword(bearer(req),value.currentPassword,value.newPassword);
   // Device sockets and credentials belong to the APK and remain independent.
   for(const c of clients)if(c.role==='admin')c.socket.close(4001,'password changed');
