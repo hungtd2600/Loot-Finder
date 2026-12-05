@@ -94,13 +94,15 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
     init {
         require(config.missing().isEmpty())
         require(limits.size == 3 && limits.all { it >= 0 })
-        if (resume) { phase = "RECOVER"; until = maxOf(now() + 120000, store.getLong("until", 0)) }
+        if (resume) {val restored=RecoveryFlow.restore(now(),store.getString("phase",null),store.getLong("until",0),store.getBoolean("engaged",false));phase=restored.phase;until=restored.until}
         store.edit().putBoolean("running", true).putString("profile", config.profileId)
             .putInt("limit", limit).putString("limits", limits.joinToString(",")).commit()
         report("Bắt đầu ${config.profileId}; ngưỡng=${limits.joinToString()}; số trận=$limit; tiếp tục=$resume")
         report("Tốc độ triển khai thiết bị=$actionSpeed%; không đổi thời gian giữ/kéo hoặc chờ camera")
+        if(phase=="RECOVER")report("Chờ phục hồi game còn ${(until-now()).coerceAtLeast(0)/1000} giây; hết hạn sẽ tự mở game, không cần mở bằng tay")
         persist()
         GestureService.sampleButton({ stop() }, { report("Không hiện được nút Dừng nổi") }, "Dừng Loot Finder")
+        GestureService.toolVisible=false
         if(phase=="RECOVER") GestureService.home {alive && phase=="RECOVER"} else openGame()
         worker.postDelayed(::capture, 1200)
     }
@@ -157,12 +159,21 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         }
     }
     fun remoteResume(done:()->Unit={}) {worker.post {
-        if(!remotePaused){done();return@post}
+        if(!remotePaused){
+            GestureService.toolVisible=false
+            if(phase=="RECOVER") {
+                report("Controller đang chờ phục hồi còn ${(until-now()).coerceAtLeast(0)/1000} giây; giữ nguyên hạn chờ")
+                if(GestureService.inTool)GestureService.home {alive&&!remotePaused&&phase=="RECOVER"}
+            }else if(!GestureService.inGame){remoteReobserve=true;reobserveUntil=now()+45000;nextAt=now()+650;toolPausedAt=0;outsideSince=0;openGame();report("Tiếp tục từ web: mở lại game để nhận màn hiện tại")}
+            persist();done();return@post
+        }
         val delta=if(remotePausedAt==0L)0L else (now()-if(toolPausedAt>0)minOf(toolPausedAt,remotePausedAt)else remotePausedAt).coerceAtLeast(0)
-        until+=delta;manualQueue?.shiftSkills(delta);if(abilityObserveUntil>0)abilityObserveUntil+=delta
+        if(phase!="RECOVER")until+=delta;manualQueue?.shiftSkills(delta);if(abilityObserveUntil>0)abilityObserveUntil+=delta
         remotePaused=false;remotePausedAt=0;toolPausedAt=0;outsideSince=0;remoteReobserve=true;reobserveUntil=now()+45000;nextAt=now()+650;drainDone=null
         if(delta>180000&&deploying){manualQueue=null;selected=false;phase="NAV";engaged=false;ownsBattle=false;report("Phiên đã tạm dừng quá 3 phút; bỏ tiến độ trận cũ và nhận lại màn")}
-        GestureService.toolVisible=false;openGame();report("Tiếp tục từ web: nhận lại màn trước khi triển khai");persist()
+        GestureService.toolVisible=false
+        if(phase=="RECOVER")GestureService.home {alive&&!remotePaused&&phase=="RECOVER"}else openGame()
+        report(if(phase=="RECOVER")"Tiếp tục từ web: giữ hạn phục hồi, còn ${(until-now()).coerceAtLeast(0)/1000} giây" else "Tiếp tục từ web: nhận lại màn trước khi triển khai");persist()
         done()
     }}
     fun remoteDrain(done:()->Unit) {worker.post {
@@ -216,9 +227,15 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
     private fun capture() {
         if (!alive) return
         if(remotePaused){worker.postDelayed(::capture,650);return}
-        if((GestureService.toolVisible || GestureService.inTool) && !GestureService.inGame) {
-            pauseForTool()
-            worker.postDelayed(::capture,650);return
+        when(RecoveryFlow.capture(phase,GestureService.inTool,toolPausedAt!=0L,GestureService.inGame,now(),until)) {
+            RecoveryFlow.Capture.TOOL->{pauseForTool();worker.postDelayed(::capture,650);return}
+            RecoveryFlow.Capture.WAIT_RECOVERY,RecoveryFlow.Capture.OPEN_GAME->{
+                toolPausedAt=0;GestureService.toolVisible=false
+                if(now()>=until){phase="NAV";until=now()+90000;zoomed=false;report("Đã hết thời gian phục hồi; tự mở lại game");openGame();persist()}
+                worker.postDelayed(::capture,1000);return
+            }
+            RecoveryFlow.Capture.WAIT_GAME->{worker.postDelayed(::capture,650);return}
+            RecoveryFlow.Capture.OBSERVE->Unit
         }
         if(toolPausedAt!=0L) {
             if(!GestureService.inGame) {worker.postDelayed(::capture,650);return}
@@ -227,10 +244,6 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
             toolPausedAt=0;outsideSince=0;GestureService.toolVisible=false
             report("Quay lại game: tiếp tục thao tác kế; không đọc số quân/phép")
         } else if(GestureService.inGame) GestureService.toolVisible=false
-        if(phase=="RECOVER") {
-            if(now()>=until) {phase="NAV";until=now()+90000;zoomed=false;openGame();persist()}
-            worker.postDelayed(::capture,1000);return
-        }
         runCatching {GestureService.reloadMessage}.getOrNull()?.let {message ->
             diagnostic("Thông báo tải lại: $message");recover(false)
             worker.postDelayed(::capture,1000);return

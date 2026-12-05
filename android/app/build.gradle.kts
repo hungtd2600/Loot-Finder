@@ -48,11 +48,27 @@ android {
         applicationId = "io.github.lootfinder"
         minSdk = 28
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.5.0-control"
+        versionCode = 11
+        versionName = "0.5.2"
         ndk { abiFilters.add("arm64-v8a") }
     }
     sourceSets.getByName("main").jniLibs.directories.add(arm64Library.get().asFile.absolutePath)
+    val releaseStore = providers.environmentVariable("LOOT_RELEASE_STORE_FILE")
+    val releasePassword = providers.environmentVariable("LOOT_RELEASE_STORE_PASSWORD")
+    if (releaseStore.isPresent && releasePassword.isPresent) {
+        signingConfigs.create("distribution") {
+            storeFile = file(releaseStore.get())
+            storePassword = releasePassword.get()
+            keyAlias = providers.environmentVariable("LOOT_RELEASE_KEY_ALIAS").orElse("lootfinder").get()
+            keyPassword = providers.environmentVariable("LOOT_RELEASE_KEY_PASSWORD").orElse(releasePassword).get()
+        }
+    }
+    buildTypes.getByName("release") {
+        isDebuggable = false
+        // Keep the existing JNI/ML Kit behavior for the first distribution build.
+        isMinifyEnabled = false
+        signingConfig = signingConfigs.findByName("distribution")
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -60,6 +76,14 @@ android {
 }
 
 tasks.named("preBuild").configure { dependsOn(buildRust) }
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+    doFirst {
+        check(providers.environmentVariable("LOOT_RELEASE_STORE_FILE").isPresent &&
+            providers.environmentVariable("LOOT_RELEASE_STORE_PASSWORD").isPresent) {
+            "Set LOOT_RELEASE_STORE_FILE and LOOT_RELEASE_STORE_PASSWORD to sign the release; see android/RELEASE.md"
+        }
+    }
+}
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
