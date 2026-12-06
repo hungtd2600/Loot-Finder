@@ -13,13 +13,21 @@ class GestureService : AccessibilityService() {
     override fun onServiceConnected() {
         active = this
         RemoteHub.init(this)
+        RemoteKeepAlive.start(this)
         main.postDelayed({
             val session=getSharedPreferences("script_session",MODE_PRIVATE)
             if(session.getBoolean("running",false) && ScriptRunner.current==null && RemoteHub.canRestore()) {
                 runCatching {
                     val config=ScriptConfig(this,requireNotNull(session.getString("profile",null)))
-                    if(config.missing().isEmpty()) ScriptRunner.start(this,config,session.getInt("limit",1),
-                        session.getString("limits","")!!.split(',').map(String::toInt).toIntArray(),true,restore=true)
+                    if(config.missing().isEmpty()) WakeActivity.ensure(this,{
+                        ScriptRunner.current==null&&RemoteHub.canRestore()&&session.getBoolean("running",false)
+                    }) {error ->
+                        if(error!=null)android.util.Log.w("LootScript","Không bật màn hình để khôi phục: $error")
+                        else runCatching {
+                            if(ScriptRunner.current==null&&RemoteHub.canRestore())ScriptRunner.start(this,config,session.getInt("limit",1),
+                                session.getString("limits","")!!.split(',').map(String::toInt).toIntArray(),true,restore=true)
+                        }.onFailure {android.util.Log.e("LootScript","Không khôi phục được phiên",it)}
+                    }
                 }.onFailure {android.util.Log.e("LootScript","Không khôi phục được phiên",it)}
             }
         },1500)
@@ -60,6 +68,11 @@ class GestureService : AccessibilityService() {
 
         @Volatile var toolVisible=false
         val connected: Boolean get() = active != null
+        fun openSystemActivity(intent:android.content.Intent) {checkNotNull(active){"Accessibility required"}.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))}
+        fun openWakeActivity() {
+            val service=checkNotNull(active){"Cần bật Trợ năng"}
+            service.startActivity(android.content.Intent(service,WakeActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
 
         val reloadMessage: String? get() {
             val root=active?.rootInActiveWindow ?: return null
@@ -125,7 +138,28 @@ class GestureService : AccessibilityService() {
             }
         }
 
-        fun snapshot(done: (android.graphics.Bitmap?, String?) -> Unit) {
+        private val screenshotWaiters=mutableListOf<(android.graphics.Bitmap?,String?)->Unit>()
+        private var screenshotBusy=false
+        private var screenshotNext=0L
+        fun snapshot(done:(android.graphics.Bitmap?,String?)->Unit) {main.post {
+            screenshotWaiters.add(done);drainScreenshots()
+        }}
+        private fun drainScreenshots() {
+            if(screenshotBusy||screenshotWaiters.isEmpty())return
+            val wait=screenshotNext-SystemClock.uptimeMillis()
+            if(wait>0){main.postDelayed({drainScreenshots()},wait);return}
+            val callbacks=screenshotWaiters.toList();screenshotWaiters.clear();screenshotBusy=true
+            screenshotNext=SystemClock.uptimeMillis()+400
+            rawSnapshot {bitmap,error ->
+                screenshotBusy=false
+                callbacks.forEachIndexed {index,callback ->
+                    val owned=if(index==callbacks.lastIndex)bitmap else bitmap?.copy(android.graphics.Bitmap.Config.ARGB_8888,false)
+                    runCatching {callback(owned,error)}.onFailure {owned?.recycle();android.util.Log.e("LootRemote","Screenshot consumer failed",it)}
+                }
+                drainScreenshots()
+            }
+        }
+        private fun rawSnapshot(done: (android.graphics.Bitmap?, String?) -> Unit) {
             main.post {
                 val service = active
                 if (service == null || android.os.Build.VERSION.SDK_INT < 30) {
@@ -194,6 +228,13 @@ class GestureService : AccessibilityService() {
                 .build(), valid, done)
         }
 
+        fun swipe(x:Float,y:Float,toX:Float,toY:Float,duration:Int,valid:()->Boolean,done:(Boolean)->Unit) {
+            require(duration in 100..5000)
+            val path=Path().apply {moveTo(x,y);lineTo(toX,toY)}
+            dispatch(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,duration.toLong())).build(),valid,done)
+        }
+        fun back(valid:()->Boolean,done:(Boolean)->Unit) {main.post {done(valid()&&inGame&&active?.performGlobalAction(GLOBAL_ACTION_BACK)==true)}}
+        fun manualHome(valid:()->Boolean,done:(Boolean)->Unit) {main.post {done(valid()&&active?.performGlobalAction(GLOBAL_ACTION_HOME)==true)}}
         fun pinch(width: Int, height: Int, valid: () -> Boolean, done: (Boolean) -> Unit) {
             val y = height * 0.48f
             val left = Path().apply {

@@ -48,8 +48,8 @@ android {
         applicationId = "io.github.lootfinder"
         minSdk = 28
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.5.3"
+        versionCode = 13
+        versionName = "0.5.4"
         ndk { abiFilters.add("arm64-v8a") }
     }
     sourceSets.getByName("main").jniLibs.directories.add(arm64Library.get().asFile.absolutePath)

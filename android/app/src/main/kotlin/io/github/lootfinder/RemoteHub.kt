@@ -29,8 +29,9 @@ internal object RemoteHub {
     fun init(context:Context) {synchronized(lock){
         if(app!=null)return
         app=context.applicationContext;db=RemoteStore(app!!);secrets=RemoteSecrets(app!!)
-        connection=RemoteConnection(db,::snapshot,::receive)
+        connection=RemoteConnection(db,::snapshot,::receive,{value->app?.let {RemoteManual.receive(it,value)}},{app?.let {AppUpdater.synced(it)}})
         binding=secrets.read()?.let {runCatching {JSONObject(it)}.getOrNull()}
+        AppUpdater.init(app!!)
         db.cleanup()
         binding?.let {connection.start(it.getString("endpoint"),it.getString("credential"))}
     }}
@@ -57,11 +58,38 @@ internal object RemoteHub {
             secrets.clear();main.post(done)
         }
     }
+    fun sendLive(value:JSONObject)=::connection.isInitialized&&connection.sendLive(value)
+    fun paired()=binding!=null
+    fun updateFence()=synchronized(lock){if(!::db.isInitialized)"" else db.policy().let {"${it.controlRevision}:${it.localStopAt}:${db.meta("localControlEpoch")?:"0"}"}}
+    fun resumeAfterUpdate(expectedFence:String) {main.post {
+        if(updateFence()!=expectedFence||desired()!=RemoteDesired.RUNNING)return@post
+        runCatching {resume(UUID.randomUUID().toString(),true)}.onFailure {localStop();event("UPDATE",null,"Không tiếp tục được sau cập nhật: ${it.message}")}
+    }}
+    fun manualRevision()=synchronized(lock){db.policy().controlRevision}
+    fun pauseForManual(done:(String?)->Unit) {
+        val state=snapshot()
+        if(!state.getBoolean("ready")){done(state.getJSONArray("missing").toString());return}
+        localStop(cancelManual=false)
+        val runner=ScriptRunner.current
+        if(runner==null)done(null)else runner.remotePause {main.post {done(null)}}
+    }
+    fun noteManualBattle() {
+        contextSession().edit().putBoolean("engaged",true).commit()
+        ScriptRunner.current?.noteManualBattle()
+    }
+    fun finishManual(revision:Long,expectedFence:String) {main.post {
+        if(manualRevision()!=revision||updateFence()!=expectedFence||desired()!=RemoteDesired.PAUSED)return@post
+        localStart()
+        runCatching {resume(UUID.randomUUID().toString(),true)}.onFailure {localStop();event("REMOTE",null,"Không tiếp tục sau điều khiển tay: ${it.message}")}
+    }}
     fun desired():RemoteDesired=synchronized(lock){if(::db.isInitialized)db.policy().desired else RemoteDesired.PAUSED}
-    fun canRestore():Boolean=synchronized(lock){!::db.isInitialized || db.meta("policy")==null || db.policy().desired!=RemoteDesired.PAUSED}
+    fun canRestore():Boolean=synchronized(lock){if(app?.let {AppUpdater.blocksRun(it)}==true)return false;!::db.isInitialized || db.meta("policy")==null || db.policy().desired!=RemoteDesired.PAUSED}
     fun localStart() {synchronized(lock){if(!::db.isInitialized)return;val p=db.policy();p.desired=RemoteDesired.RUNNING;db.savePolicy(p);db.meta("drain")?.let {complete(it,"rejected","Đã bắt đầu lại tại thiết bị")};db.put("drain",null)};signal()}
-    fun localStop() {
+    fun localStop(cancelManual:Boolean=true) {
+        if(cancelManual)RemoteManual.abort()
+        app?.let {AppUpdater.onStop(it)}
         synchronized(lock){if(!::db.isInitialized)return;val p=db.policy();p.localStop(connection.serverNow());db.savePolicy(p)
+            db.put("localControlEpoch",((db.meta("localControlEpoch")?.toLongOrNull()?:0)+1).toString())
             db.meta("drain")?.let {complete(it,"rejected","Đã dừng tại thiết bị")};db.put("drain",null)
         };signal()
     }
@@ -113,14 +141,17 @@ internal object RemoteHub {
         val missing=(cfg?.missing()?:listOf("Chưa có cấu hình thiết bị")).toMutableList()
         if(!GestureService.connected)missing.add("Cần bật Trợ năng Loot Finder")
         if(Build.VERSION.SDK_INT<30)missing.add("Chụp màn hình tự động cần Android 11 trở lên")
-        if(context.getSystemService(KeyguardManager::class.java).isKeyguardLocked)missing.add("Cần mở khóa thiết bị")
+        val configReady=missing.isEmpty()
+        if(AppUpdater.blocksRun(context))missing.add("Đang chờ cài hoặc đồng bộ cập nhật APK")
+        val screen=WakeActivity.screenState(context)
+        if(screen=="MANUAL_UNLOCK_REQUIRED")missing.add("Cần mở khóa thiết bị")
         val profiles=JSONArray(BattleProfiles(context).entries.take(100).map {(id,name)->JSONObject().put("id",id).put("name",name).put("missing",JSONArray(runCatching {ScriptConfig(context,id).missing()}.getOrDefault(listOf("Cấu hình chưa đọc được")).take(100)))})
         val config=saved.optJSONObject("config") ?: JSONObject().put("profileId",profileId).put("gold",limits[0]).put("elixir",limits[1]).put("dark",limits[2]).put("battleLimit",settings.battleLimit)
         return JSONObject().put("version",1).put("sessionId",saved.opt("sessionId")?:session.getString("session_id",null)?:JSONObject.NULL)
             .put("phase",if(running==null||desired()==RemoteDesired.PAUSED)"PAUSED" else saved.optString("phase",session.getString("phase","NAV")?:"NAV"))
             .put("desired",if(running==null)"PAUSED" else desired().name).put("completed",saved.optInt("completed",session.getInt("complete",0))).put("house",saved.optInt("house",session.getInt("house",0)))
             .put("configRevision",appliedRevision()).put("pendingRevision",db.meta("pending")?.let {runCatching {JSONObject(it).getLong("revision")}.getOrNull()}?:0)
-            .put("ready",missing.isEmpty()).put("missing",JSONArray(missing.take(100))).put("profiles",profiles).put("config",config).put("message",ScriptRunner.status.take(2000))
+            .put("screenState",screen).put("configReady",configReady).put("apkVersion",AppUpdater.version(context)).put("apkVersionCode",AppUpdater.installed(context)).put("updateState",AppUpdater.state(context)).put("updateMessage",AppUpdater.status(context).take(500)).put("capabilities",JSONArray(listOf("wake","live","update"))).put("ready",missing.isEmpty()).put("missing",JSONArray(missing.take(100))).put("profiles",profiles).put("config",config).put("message",ScriptRunner.status.take(2000))
     }
     private fun nullable(o:JSONObject,key:String)=if(o.isNull(key))null else o.optString(key).takeIf {it.isNotEmpty()}
     private fun receive(value:JSONObject) {
@@ -144,6 +175,8 @@ internal object RemoteHub {
                 db.meta("drain")?.let {old->complete(old,"rejected","Đã thay bằng yêu cầu điều khiển mới")};db.put("drain",null)
             }
             inFlight.add(id)
+            if(type in setOf("START","RESUME","STOP_NOW","STOP_AFTER_BATTLE"))RemoteManual.cancel()
+            if(type in setOf("STOP_NOW","STOP_AFTER_BATTLE"))AppUpdater.onStop(requireNotNull(app))
             when(type) {
                 "CONFIG"->{db.meta("pending")?.let {old->complete(JSONObject(old).getString("id"),"rejected","Đã thay bằng cấu hình mới")};db.put("pending",value.toString());db.finish(id,"received","Chờ áp dụng sau khi về làng");inFlight.remove(id);connection.requestSync()}
                 "PHOTO"->{
@@ -165,8 +198,9 @@ internal object RemoteHub {
         }
     }
     private fun contextSession()=requireNotNull(app).getSharedPreferences("script_session",0)
-    private fun resume(id:String,resume:Boolean) {
+    private fun resume(id:String,resume:Boolean,woken:Boolean=false) {
         val context=requireNotNull(app)
+        check(desired()==RemoteDesired.RUNNING){"Đã có yêu cầu dừng mới hơn"}
         val state=snapshot();check(state.getBoolean("ready")) {state.getJSONArray("missing").toString()}
         val revision=db.policy().controlRevision
         val allowed={db.policy().let {it.controlRevision==revision&&it.desired==RemoteDesired.RUNNING}}
@@ -174,6 +208,16 @@ internal object RemoteHub {
             val valid=allowed()
             if(error!=null&&valid)synchronized(lock){val p=db.policy();if(p.controlRevision==revision){p.desired=RemoteDesired.PAUSED;db.savePolicy(p)}}
             complete(id,if(error==null&&valid)"completed" else "rejected",if(!valid)"Đã có yêu cầu mới hơn" else error?:"Đã buộc dừng game: ${ScriptRunner.status}")
+        }
+        if(!woken&&WakeActivity.screenState(context)!="AWAKE") {
+            fun wake() {WakeActivity.ensure(context,allowed) {error ->
+                if(!allowed()){complete(id,"rejected","Đã có yêu cầu mới hơn");return@ensure}
+                if(error!=null){restarted(error);return@ensure}
+                runCatching {resume(id,resume,true)}.onFailure {restarted(it.message?:"Không tiếp tục được sau khi bật màn hình")}
+            }}
+            val existing=ScriptRunner.current
+            if(existing!=null)existing.remotePause {main.post {wake()}}else wake()
+            return
         }
         val runner=ScriptRunner.current
         if(runner!=null){
@@ -194,7 +238,7 @@ internal object RemoteHub {
         ScriptRunner.start(context,cfg,count,limits,resume&&session.contains("session_id"),restartGame=resume,restartAllowed=allowed,restarted=restarted)
         if(!resume)complete(id,"completed","Đã khởi động controller: ${ScriptRunner.status}")
     }
-    private fun complete(id:String,state:String,message:String) {if(!::db.isInitialized)return;db.finish(id,state,message);inFlight.remove(id);event("REMOTE",nullable(snapshot(),"sessionId"),"$state: $message",id);connection.requestSync()}
+    private fun complete(id:String,state:String,message:String) {if(!::db.isInitialized)return;if(db.commandState(id)==null){event("REMOTE",null,message);connection.requestSync();return};db.finish(id,state,message);inFlight.remove(id);event("REMOTE",nullable(snapshot(),"sessionId"),"$state: $message",id);connection.requestSync()}
     data class Applied(val script:ScriptConfig?,val settings:RemoteRunConfig?,val error:String?=null)
     fun applyPending():Applied?=synchronized(lock){
         val raw=db.meta("pending") ?: return null

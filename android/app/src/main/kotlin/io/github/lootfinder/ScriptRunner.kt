@@ -145,6 +145,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
             done()
         }
     }
+    fun noteManualBattle() {worker.post {engaged=true;persist()}}
     fun remotePause(done:()->Unit) {
         remotePaused=true
         worker.post {
@@ -224,7 +225,14 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         if(!engaged&&!sentArmy&&phase !in listOf("RETURN","RESULT"))remotePause(done)
         else {if(remotePaused)remoteResume();drainDone=done;report("Đã nhận Dừng sau trận; tiếp tục tới khi xác nhận về làng");persist()}
     }}
+    fun prepareForUpdate() {worker.post {
+        if(!alive)return@post
+        GestureService.toolVisible=false
+        if(engaged||ownsBattle||deploying||phase in listOf("RESULT","RETURN"))remoteResume()
+        else remoteRestart({alive&&AppUpdater.state(context)=="WAIT_VILLAGE"&&RemoteHub.desired()==RemoteDesired.RUNNING}) {error->if(error!=null)report("Update pending: $error")}
+    }}
     private fun atVillage():Boolean {
+        if(AppUpdater.atVillage())return false
         val update=RemoteHub.applyPending()
         if(update?.error!=null){remotePause {};report("Cấu hình từ web chưa dùng được: ${update.error}");return false}
         if(update?.script!=null&&update.settings!=null) {
@@ -625,7 +633,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         fun start(context: Context, config: ScriptConfig, limit: Int, limits: IntArray, resume: Boolean = false, restore:Boolean=false,
             restartGame:Boolean=false,restartAllowed:()->Boolean={RemoteHub.desired()==RemoteDesired.RUNNING},restarted:(String?)->Unit={}) {
             check(current == null)
-            RemoteHub.init(context);if(!restore)RemoteHub.localStart()
+            RemoteHub.init(context);check(!AppUpdater.blocksRun(context)){"Application update pending"};if(!restore)RemoteHub.localStart()
             val runner=ScriptRunner(context.applicationContext, ScriptConfig(context.applicationContext,config.profileId), limit, limits.copyOf(), resume,deferOpen=restartGame)
             current=runner
             if(restartGame||runner.restartPending)runner.remoteRestart(restartAllowed,restarted)

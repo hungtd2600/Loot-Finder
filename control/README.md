@@ -37,7 +37,7 @@ Start/resume/photo commands expire after two minutes. Stops and configuration su
 
 Device heartbeat: 30 seconds with WebSocket wakeups; dashboard fallback polling: 15 seconds, coalesced realtime refresh. Render Free can cold-start, so first pairing/login may take about a minute. Background connectivity depends on Android allowing the app/accessibility service to remain active. Device credentials can be revoked independently from the dashboard. Configuration submitted while idle also waits until a running controller confirms the village.
 
-Photos are captured only on errors or explicit requests, compressed to at most 512 KiB, kept at most 50 per device and seven days. The offline outbox uses the same cap. Logs keep seven days / 10,000 entries per device. No continuous screenshot stream.
+Photos are captured only on errors or explicit requests, compressed to at most 512 KiB, kept at most 50 per device and seven days. The offline outbox uses the same cap. Logs keep seven days / 10,000 entries per device. Live screenshots are ephemeral and sent only while an authenticated viewer is open; they are not stored with diagnostic photos.
 
 ## Validation
 
@@ -52,3 +52,17 @@ npm exec tsx -- --test server/src/auth.integration.ts
 The integration commands require TiDB configured in `.env`; they create disposable QA records and remove only their own records. Auth integration scopes an internal Store to a generated QA account that cannot sign into the production owner API; it tests rotation/concurrent login without modifying the real owner's password. Android `RemotePolicyTest` covers replay, stale revisions, expiry, local stop and configuration bounds. Opt-in debug `RemoteChecks` verifies SQLite restart durability, acknowledgement races, photo retention and Android Keystore on the connected device; it sends no gesture or network request.
 
 See `IMPLEMENTATION.md` for actual deployment and handoff status. An automatic battle is deliberately outside this delivery check; the user will test farming manually.
+
+
+## Live control and in-app updates (0.5.4)
+
+- Dashboard feedback disappears after four seconds. Category cards filter devices; command/session histories scroll independently.
+- **Xem màn hình** requests a JPEG about every two seconds without pausing farming. Frames are memory-only on Render, bounded to 512 KiB, and expire for input after five seconds.
+- **Điều khiển tay** acquires an exclusive 15-second renewable lease, pauses the APK, wakes a nonsecure screen, then acknowledges readiness. Only then can you tap/swipe a fresh game image or use Home/Back/Open/Close game. There is one in-flight input and no replay after reconnect. Opening another app never grants arbitrary touch control there.
+- **Kết thúc điều khiển tay** restarts Clash of Clans and resumes the saved session/count. Interrupted battles retain the two-minute recovery rule. Closing the viewer, hiding the tab, disconnecting or lease expiry keeps farming paused. STOP always invalidates older manual/update resume tasks.
+- In APK **Kết nối quản trị**, enable **Duy trì kết nối khi đóng ứng dụng** and allow notifications. The special-use foreground service keeps the connection after swiping away recent tasks when Android permits. It does not bypass Force stop, manufacturer battery restrictions, a password/PIN/pattern/SIM lock or the first unlock after reboot.
+- APK **Cập nhật ứng dụng** checks `/api/releases/latest`, downloads an official GitHub release, verifies bounded size, SHA-256, package, version, ABI/SDK and the currently installed signer. It uses Android PackageInstaller in place and preserves profiles, images, SQLite and pairing keys. Android may require install-source authorization and an Update confirmation.
+- When farming, installation waits for village after the current battle; when only searching it returns to village before installation. After replacement the APK waits for command synchronization, and resumes only if the session was running and no newer Stop/control fence exists. A canceled/failed installation stays paused on the existing app. A disconnected, unpaired device can start locally after updating.
+- Install the first updater APK in place once; older APKs do not have the Update button. Never uninstall to upgrade. Both the initial package replacement and later updates must use the same signing certificate.
+
+See `../IMPLEMENTATION-REMOTE-UPGRADE.md` for current evidence and real-device verification status.

@@ -1,0 +1,144 @@
+package io.github.lootfinder
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Base64
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.UUID
+import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+
+internal class ManualLease(val id:String,val revision:Long,var expires:Long) {
+    var stopFence=""
+    var ready=false
+    var busy=false
+    private var sequence=0
+    fun accept(id:String,next:Int,now:Long):Boolean {
+        if(this.id!=id||!ready||busy||now>=expires||next!=sequence+1)return false
+        sequence=next;busy=true;return true
+    }
+}
+
+/** Main-thread owner of manual input. Disconnect never means 'resume farming'. */
+internal object RemoteManual {
+    private val main=Handler(Looper.getMainLooper())
+    private val images=Executors.newSingleThreadExecutor {r->Thread(r,"LootLiveImage").apply {isDaemon=true}}
+    private var lease:ManualLease?=null
+    private var captureBusy=false
+    private var frameId=""
+    private var frameAt=0L
+    private var width=0
+    private var height=0
+    private var frameGame=false
+    private var frameCanStartBattle=false
+    private var pixels:ByteBuffer?=null
+    private fun now()=SystemClock.elapsedRealtime()
+    private fun valid(l:ManualLease)=lease===l&&now()<l.expires&&RemoteHub.manualRevision()==l.revision&&RemoteHub.desired()==RemoteDesired.PAUSED&&(l.stopFence.isEmpty()||l.stopFence==RemoteHub.updateFence())
+    fun active()=lease?.let {valid(it)}==true
+    fun abort() {main.post {lease?.let {l->send("live.abort"){put("leaseId",l.id)}};cancel()}}
+    fun cancel() {lease=null;frameId=""}
+    private fun send(type:String,build:JSONObject.()->Unit={}) {RemoteHub.sendLive(JSONObject().put("type",type).apply(build))}
+    fun receive(context:Context,value:JSONObject) {main.post {
+        when(value.optString("type")) {
+            "live.disconnected","live.cancel"->cancel()
+            "live.capture"->capture(context,value.optString("requestId"))
+            "live.acquire"->{
+                val id=value.optString("leaseId");if(runCatching {UUID.fromString(id)}.isFailure)return@post
+                cancel();val l=ManualLease(id,RemoteHub.manualRevision(),now()+15000);lease=l
+                RemoteHub.pauseForManual {error -> main.post {
+                    if(!valid(l))return@post
+                    l.stopFence=RemoteHub.updateFence()
+                    if(error!=null){send("live.ready"){put("leaseId",id);put("ok",false);put("message",error)};cancel();return@post}
+                    WakeActivity.ensure(context,{valid(l)}) {wakeError->
+                        if(!valid(l))return@ensure
+                        l.ready=wakeError==null
+                        send("live.ready"){put("leaseId",id);put("ok",l.ready);put("message",wakeError?:"")}
+                        if(wakeError!=null)cancel()
+                    }
+                }}
+                fun check(){if(lease!==l)return;if(!valid(l)){cancel();return};main.postDelayed({check()},1000)};check()
+            }
+            "live.renew"->{lease?.let {l->if(valid(l)&&l.id==value.optString("leaseId"))l.expires=now()+15000}}
+            "live.release"->{val l=lease?:return@post;if(!valid(l)||!l.ready||l.busy||l.id!=value.optString("leaseId"))return@post;cancel();RemoteHub.finishManual(l.revision,l.stopFence)}
+            "live.input"->input(context,value)
+        }
+    }}
+    private fun battleState(context:Context,image:Bitmap):Pair<Boolean,Boolean> {
+        val config=ScriptConfig(context,context.getSharedPreferences("script_session",0).getString("profile",BattleProfiles(context).selected)!!)
+        val buffer=pixels?.takeIf {it.capacity()>=image.byteCount}?:ByteBuffer.allocateDirect(image.byteCount).also {pixels=it}
+        buffer.clear();image.copyPixelsToBuffer(buffer);buffer.rewind()
+        fun matches(key:String):Boolean {val a=config.anchor(key)?:return false
+            return Native.findSample(buffer,image.width,image.height,image.rowBytes,a.region.bounds.toNativeBounds(),IntArray(4),a.model,if(key=="NEXT")1 else 0)!=null}
+        val preview=matches("NEXT")&&matches("PREVIEW")
+        val active=!preview&&(matches("ACTIVE")||matches("SURRENDER"))
+        return active to (active||preview)
+    }
+    private fun capture(context:Context,requestId:String) {
+        if(captureBusy||runCatching {UUID.fromString(requestId)}.isFailure)return
+        captureBusy=true
+        GestureService.snapshot {bitmap,error ->
+            if(bitmap==null){captureBusy=false;send("live.error"){put("message",error?:"Không chụp được màn hình")};return@snapshot}
+            val id=UUID.randomUUID().toString();val at=now();val game=GestureService.inGame;val w=bitmap.width;val h=bitmap.height
+            val inspect=game
+            val captureLease=lease
+            images.execute {
+                val battle=if(inspect)runCatching {battleState(context,bitmap)}.getOrDefault(true to true)else false to false
+                val result=runCatching {
+                    val scale=minOf(1f,1280f/maxOf(w,h));val small=if(scale<1)Bitmap.createScaledBitmap(bitmap,(w*scale).toInt(),(h*scale).toInt(),true)else bitmap
+                    try {ByteArrayOutputStream().use {out->small.compress(Bitmap.CompressFormat.JPEG,70,out);out.toByteArray()}}finally{if(small!==bitmap)small.recycle()}
+                }
+                bitmap.recycle()
+                main.post {
+                    captureBusy=false
+                    result.onSuccess {bytes->
+                        if(bytes.size>512*1024)return@onSuccess
+                        frameId=id;frameAt=at;frameGame=game;frameCanStartBattle=battle.second;width=w;height=h
+                        if(battle.first&&captureLease!=null&&lease===captureLease&&captureLease.ready&&valid(captureLease))RemoteHub.noteManualBattle()
+                        send("live.frame"){put("requestId",requestId);put("frameId",id);put("width",w);put("height",h);put("game",game);put("jpeg",Base64.encodeToString(bytes,Base64.NO_WRAP))}
+                    }.onFailure {send("live.error"){put("message","Không xử lý được ảnh")}}
+                }
+            }
+        }
+    }
+    private fun input(context:Context,v:JSONObject) {
+        val l=lease?:return
+        val id=v.optString("id");if(runCatching {UUID.fromString(id)}.isFailure)return
+        fun ack(ok:Boolean,message:String="") {send("live.ack"){put("leaseId",l.id);put("id",id);put("ok",ok);put("message",message)}}
+        val kind=v.optString("kind")
+        if(!valid(l)||!l.accept(v.optString("leaseId"),v.optInt("sequence"),now())){ack(false,"Quyền thao tác hết hạn hoặc sai thứ tự");return}
+        val frameValid=v.optString("frameId")==frameId&&now()-frameAt<=5000&&v.optInt("width")==width&&v.optInt("height")==height
+        if(!frameValid||WakeActivity.screenState(context)!="AWAKE"||kind in listOf("tap","swipe","back")&&(!frameGame||!GestureService.inGame)) {l.busy=false;ack(false,"Ảnh cũ, màn hình đổi hoặc đang ngoài game");return}
+        fun coordinate(name:String,size:Int):Float?=v.optDouble(name).takeIf {it.isFinite()&&it in 0.0..1.0}?.let {(it*(size-1)).toFloat()}
+        val acceptedFrame=frameId;val deadline=frameAt+5000
+        val allowed={valid(l)&&l.busy&&now()<deadline&&frameId==acceptedFrame&&WakeActivity.screenState(context)=="AWAKE"}
+        val done:(Boolean)->Unit={ok->main.post {if(lease===l){l.busy=false;ack(ok,if(ok)"Android đã thực hiện thao tác" else "Thao tác bị ngắt")}}}
+        when(kind) {
+            "close"->{
+                // Fresh frame authorizes this fixed package action; the settings flow lasts up to 8s.
+                val closeDeadline=now()+9000
+                RemoteHub.noteManualBattle()
+                GestureService.closeGame({valid(l)&&l.busy&&now()<closeDeadline&&WakeActivity.screenState(context)=="AWAKE"},done)
+            }
+            "tap","swipe"->{
+                val x=coordinate("x",width);val y=coordinate("y",height)
+                if(x==null||y==null){l.busy=false;ack(false,"Điểm không hợp lệ");return}
+                // A touch in preview may start the attack before another frame arrives.
+                if(frameCanStartBattle)RemoteHub.noteManualBattle()
+                if(kind=="tap")GestureService.tap(x,y,allowed,done)
+                else {val tx=coordinate("toX",width);val ty=coordinate("toY",height);val duration=v.optInt("duration")
+                    if(tx==null||ty==null||duration !in 100..5000){l.busy=false;ack(false,"Vuốt không hợp lệ");return}
+                    GestureService.swipe(x,y,tx,ty,duration,allowed,done)}
+            }
+            "home"->GestureService.manualHome(allowed,done)
+            "back"->GestureService.back(allowed,done)
+            "open"->{val intent=context.packageManager.getLaunchIntentForPackage(GestureService.GAME)
+                val ok=allowed()&&intent!=null&&runCatching {context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}.isSuccess;done(ok)}
+            else->{l.busy=false;ack(false,"Không hỗ trợ thao tác")}
+        }
+    }
+}

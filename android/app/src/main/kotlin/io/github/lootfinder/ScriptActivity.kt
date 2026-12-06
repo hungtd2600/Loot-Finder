@@ -47,6 +47,7 @@ class ScriptActivity : Activity() {
         RemoteChecks.run(this)
         config = ScriptConfig(this)
         RemoteHub.init(this)
+        RemoteKeepAlive.start(this)
         restored=state
         if(state!=null) {
             editKey=state.getString("edit");imageRoute=state.getString("imageRoute");imageIdRoute=state.getString("imageId")
@@ -167,6 +168,7 @@ class ScriptActivity : Activity() {
         root.addView(label(ScriptRunner.status))
         val missing=config.missing()
         root.addView(button(if(missing.isEmpty()) "Bắt đầu tìm" else "Còn ${missing.size} mục cần thiết lập") {
+            if(AppUpdater.blocksRun(this)){message("Mở Cập nhật ứng dụng để hoàn tất hoặc hủy yêu cầu cập nhật trước.");return@button}
             if (ScriptRunner.current != null) { message("Đang có phiên chạy. Hãy Dừng trước."); return@button }
             if (!GestureService.connected) { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)); return@button }
             if (missing.isNotEmpty()) {
@@ -209,6 +211,7 @@ class ScriptActivity : Activity() {
         root.addView(button("Hiệu chỉnh tài nguyên và ô thanh quân") { calibration() })
         root.addView(button("Thư viện thao tác dùng chung") { library() })
         root.addView(button("Xuất / nhập toàn bộ dữ liệu") { transfers() })
+        root.addView(button("Cập nhật ứng dụng · ${AppUpdater.version(this)}") {startActivity(Intent(this,UpdateActivity::class.java))})
         root.addView(button("Kết nối quản trị · ${RemoteHub.status}") { remote() })
         val session=getSharedPreferences("script_session",MODE_PRIVATE)
         if(session.getBoolean("running",false) && ScriptRunner.current==null) root.addView(button("Tiếp tục phiên bị gián đoạn") {
@@ -223,6 +226,15 @@ class ScriptActivity : Activity() {
         enter("remote")
         val root=column();root.addView(button("‹ Trang chính") {leave("home")});root.addView(label("Kết nối quản trị",24f))
         root.addView(label(RemoteHub.status))
+        root.addView(Switch(this).apply {
+            text="Duy trì kết nối khi đóng ứng dụng";setTextColor(ink);isChecked=RemoteKeepAlive.enabled(this@ScriptActivity)
+            setOnCheckedChangeListener {_,checked ->
+                if(checked&&android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),82)
+                RemoteKeepAlive.set(this@ScriptActivity,checked)
+            }
+        })
+        root.addView(label("Chế độ nền dùng thông báo hệ thống. Máy không có mật khẩu có thể tự bật màn hình; máy có khóa bảo mật cần mở thủ công. Buộc dừng ứng dụng trong Cài đặt sẽ ngắt kết nối."))
         root.addView(label("Máy vẫn tự chạy khi mất mạng quản trị. Cần bật Trợ năng, mở khóa máy và hoàn tất cấu hình trước khi nhận lệnh Bắt đầu từ web."))
         fun textField(title:String,value:String,type:Int)=EditText(this).apply {root.addView(label(title));setText(value);inputType=type;setTextColor(ink);root.addView(this)}
         val url=textField("Địa chỉ API · HTTPS",RemoteHub.endpoint.ifBlank {"https://loot-finder-api.onrender.com"},InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)

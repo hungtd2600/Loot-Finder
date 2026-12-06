@@ -10,7 +10,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** All I/O stays off the game worker. A lost connection never stops local automation. */
-internal class RemoteConnection(private val store:RemoteStore,private val snapshot:()->JSONObject,private val received:(JSONObject)->Unit):Closeable {
+internal class RemoteConnection(private val store:RemoteStore,private val snapshot:()->JSONObject,private val received:(JSONObject)->Unit,private val live:(JSONObject)->Unit={},private val onSynced:()->Unit={}):Closeable {
     private val io=Executors.newSingleThreadScheduledExecutor {r->Thread(r,"LootRemoteIO").apply {isDaemon=true}}
     private val main=Handler(Looper.getMainLooper())
     private val queued=AtomicBoolean(false)
@@ -35,6 +35,7 @@ internal class RemoteConnection(private val store:RemoteStore,private val snapsh
         if(!enabled||!queued.compareAndSet(false,true))return
         io.execute {queued.set(false);sync()}
     }
+    fun sendLive(value:JSONObject)=enabled&&transport?.sendLive(value)==true
     fun submit(run:()->Unit) {io.execute(run)}
     private fun sync() {
         if(!enabled||System.currentTimeMillis()<retryAt)return
@@ -52,6 +53,7 @@ internal class RemoteConnection(private val store:RemoteStore,private val snapsh
             serverAt=value.getLong("serverTime");syncedAt=android.os.SystemClock.elapsedRealtime()
             val commands=value.getJSONArray("commands")
             repeat(commands.length()) {i->val command=commands.getJSONObject(i);main.post {if(enabled)received(command)}}
+            main.post {if(enabled&&transport===client)onSynced()}
             val events=store.events()
             if(events.length()>0) {
                 // The event endpoint accepts an array. Wrap-free JSON is sent below.
@@ -70,7 +72,7 @@ internal class RemoteConnection(private val store:RemoteStore,private val snapsh
             }
             if(!socketReady) {
                 socketReady=true
-                client.connect({requestSync()},{socketReady=false})
+                client.connect({requestSync()},{if(transport===client){socketReady=false;main.post {live(JSONObject().put("type","live.disconnected"))}}},{value->main.post {if(enabled&&transport===client)live(value)}})
             }
             store.cleanup()
             failures=0;retryAt=0;message="Đã kết nối web"

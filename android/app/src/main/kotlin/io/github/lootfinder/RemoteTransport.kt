@@ -23,7 +23,8 @@ internal class RemoteTransport(endpoint:String,private val credential:String="")
     }
     private val client=OkHttpClient.Builder().connectTimeout(15,TimeUnit.SECONDS).readTimeout(90,TimeUnit.SECONDS)
         .callTimeout(95,TimeUnit.SECONDS).pingInterval(30,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
-    private var socket:WebSocket?=null
+    @Volatile private var socket:WebSocket?=null
+    fun sendLive(value:JSONObject)=socket?.send(value.toString())==true
     private fun request(method:String,path:String,json:JSONObject?=null,binary:ByteArray?=null):Request {
         require(path.startsWith("/")&&!path.startsWith("//"))
         val url=requireNotNull(base.resolve(path));require(url.host==base.host&&url.port==base.port&&url.isHttps)
@@ -42,15 +43,19 @@ internal class RemoteTransport(endpoint:String,private val credential:String="")
         }
     }
     /** The socket is a wakeup hint. Always fetch the durable queue through /device/sync. */
-    fun connect(onSync:()->Unit,onClosed:()->Unit) {
+    fun connect(onSync:()->Unit,onClosed:()->Unit,onLive:(JSONObject)->Unit={}) {
         socket?.cancel()
         val ticket=json("POST","/realtime/ticket",JSONObject().put("role","device")).getString("ticket")
         val url=base.newBuilder().encodedPath("/realtime").addQueryParameter("ticket",ticket).build()
         socket=client.newWebSocket(Request.Builder().url(url).build(),object:WebSocketListener(){
             override fun onOpen(webSocket:WebSocket,response:Response) {onSync()}
-            override fun onMessage(webSocket:WebSocket,text:String) {if(runCatching {JSONObject(text).optString("type")}.getOrNull()=="sync")onSync()}
-            override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?) {onClosed()}
-            override fun onClosed(webSocket:WebSocket,code:Int,reason:String) {onClosed()}
+            override fun onMessage(webSocket:WebSocket,text:String) {
+                if(webSocket!==socket)return
+                val value=runCatching {JSONObject(text)}.getOrNull()?:return
+                if(value.optString("type")=="sync")onSync() else if(value.optString("type").startsWith("live."))onLive(value)
+            }
+            override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?) {if(webSocket===socket)onClosed()}
+            override fun onClosed(webSocket:WebSocket,code:Int,reason:String) {if(webSocket===socket)onClosed()}
         })
     }
     override fun close() {socket?.close(1000,"disconnect");socket=null;client.dispatcher.cancelAll();client.connectionPool.evictAll();client.dispatcher.executorService.shutdown()}

@@ -1,0 +1,65 @@
+'use client';
+import {useCallback,useEffect,useRef,useState,type PointerEvent} from 'react';
+import {useFeedback} from './feedback';
+import {Hand,Eye,Home,ArrowLeft,Play,Square,RefreshCw,AlertCircle} from 'lucide-react';
+type Frame={frameId:string;width:number;height:number;game:boolean;jpeg:string;at:number};
+type Lease={id:string;ready:boolean};
+export default function LiveView({deviceId,supported,ready}:{deviceId:string;supported:boolean;ready:boolean}) {
+ const [frame,setFrame]=useState<Frame|null>(null),[lease,setLease]=useState<Lease|null>(null),[pending,setPending]=useState(false),[status,setStatus]=useState('Đang mở kết nối…'),[error,setError]=useFeedback(),[clock,setClock]=useState(Date.now());
+ const socket=useRef<WebSocket|null>(null),frameRef=useRef(frame),leaseRef=useRef(lease),sequence=useRef(0),busy=useRef(false);
+ const down=useRef<{x:number;y:number;at:number;frame:Frame}|null>(null);
+ frameRef.current=frame;leaseRef.current=lease;
+ const send=useCallback((value:unknown)=>{if(socket.current?.readyState!==WebSocket.OPEN)return false;socket.current.send(JSON.stringify(value));return true;},[]);
+ useEffect(()=>{
+  if(!supported)return;
+  let disposed=false,retry:ReturnType<typeof setTimeout>|undefined,fetchAbort:AbortController|undefined;
+  function clearControl(){setLease(null);leaseRef.current=null;setPending(false);busy.current=false;down.current=null;sequence.current=0;}
+  async function connect(){
+   if(disposed||document.hidden)return;
+   setStatus('Đang kết nối ảnh trực tiếp…');fetchAbort=new AbortController();
+   try {
+    const response=await fetch('/api/control/realtime/ticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:'admin'}),signal:fetchAbort.signal});
+    const ticket=await response.json();if(!response.ok)throw Error(ticket.error??'Không lấy được quyền xem');
+    if(disposed||document.hidden)return;
+    const ws=new WebSocket(ticket.url+'?ticket='+encodeURIComponent(ticket.ticket));socket.current=ws;
+    ws.onopen=()=>{if(disposed||document.hidden){ws.close();return;}ws.send(JSON.stringify({type:'live.watch',deviceId}));};
+    ws.onmessage=event=>{
+     if(disposed||socket.current!==ws)return;
+     let m;try{m=JSON.parse(event.data);}catch{return;}
+     switch(m.type){
+      case 'live.watching':setStatus('Chỉ xem · Máy vẫn farm theo phiên hiện tại');ws.send(JSON.stringify({type:'live.capture'}));break;
+      case 'live.frame':if(!down.current&&!busy.current){setFrame({frameId:m.frameId,width:m.width,height:m.height,game:m.game,jpeg:m.jpeg,at:Date.now()});setError('');}break;
+      case 'live.lease':{const next={id:m.leaseId,ready:m.ready===true};leaseRef.current=next;setLease(next);setPending(!next.ready);busy.current=false;sequence.current=0;if(next.ready){setFrame(null);frameRef.current=null;send({type:'live.capture'});}setStatus(next.ready?'Điều khiển tay · Farming đã tạm dừng':'Chờ máy tạm dừng và bật màn hình…');break;}
+      case 'live.ack':busy.current=false;setPending(false);if(!m.ok)setError(m.message||'Thao tác bị ngắt');send({type:'live.capture'});break;
+      case 'live.ended':clearControl();setStatus(m.message||'Đã đóng phiên điều khiển');break;
+      case 'live.error':setError(m.message||'Không nhận được ảnh');setPending(false);if(busy.current){clearControl();ws.close();}break;
+     }
+    };
+    ws.onerror=()=>ws.close();
+    ws.onclose=()=>{if(socket.current!==ws)return;socket.current=null;clearControl();setStatus('Mất kết nối · Điều khiển tay giữ tạm dừng');if(!disposed&&!document.hidden)retry=setTimeout(connect,10000);};
+   }catch(e){if(!disposed&&!document.hidden){setError((e as Error).message);retry=setTimeout(connect,10000);}}
+  }
+  function visibility(){if(document.hidden){fetchAbort?.abort();socket.current?.close();clearControl();setStatus('Đã ngừng xem khi tab bị ẩn');}else{if(retry)clearTimeout(retry);if(!socket.current||socket.current.readyState>=WebSocket.CLOSING)void connect();}}
+  const interval=setInterval(()=>{setClock(Date.now());if(document.hidden)return;if(!down.current&&!busy.current)send({type:'live.capture'});const l=leaseRef.current;if(l)send({type:'live.renew',leaseId:l.id});},2000);
+  document.addEventListener('visibilitychange',visibility);void connect();
+  return()=>{disposed=true;clearInterval(interval);if(retry)clearTimeout(retry);fetchAbort?.abort();document.removeEventListener('visibilitychange',visibility);socket.current?.close();socket.current=null;};
+ },[deviceId,supported,send]);
+ function acquire(){setError('');setPending(true);if(!send({type:'live.acquire'})){setPending(false);setError('Chưa kết nối được thiết bị');}}
+ function input(kind:string,points:Record<string,number>={},source=frameRef.current){
+  const l=leaseRef.current;if(!l?.ready||!source||busy.current||Date.now()-source.at>5000)return;
+  busy.current=true;setPending(true);setError('');
+  if(!send({type:'live.input',id:crypto.randomUUID(),leaseId:l.id,sequence:++sequence.current,frameId:source.frameId,kind,...points})){busy.current=false;setPending(false);setError('Mất kết nối, thao tác chưa gửi');}
+ }
+ function pointerDown(e:PointerEvent<HTMLImageElement>){if(!lease?.ready||pending||!frame||!frame.game||clock-frame.at>5000)return;e.preventDefault();const r=e.currentTarget.getBoundingClientRect();down.current={x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height,at:Date.now(),frame};e.currentTarget.setPointerCapture(e.pointerId);}
+ function pointerUp(e:PointerEvent<HTMLImageElement>){const start=down.current;down.current=null;if(!start)return;const r=e.currentTarget.getBoundingClientRect(),x=Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),y=Math.min(1,Math.max(0,(e.clientY-r.top)/r.height));if(Math.hypot(x-start.x,y-start.y)<.01)input('tap',{x,y},start.frame);else input('swipe',{x:start.x,y:start.y,toX:x,toY:y,duration:Math.min(5000,Math.max(100,Date.now()-start.at))},start.frame);}
+ const fresh=!!frame&&clock-frame.at<=5000,canInput=lease?.ready&&fresh&&!pending;
+ if(!supported)return <section className="panel pad"><h2>Xem và điều khiển game</h2><p className="muted">Thiết bị cần APK hỗ trợ xem ảnh và điều khiển tay. Các lệnh farming hiện tại vẫn sử dụng bình thường.</p></section>;
+ return <section className="panel pad live-panel"><div className="section-heading"><div><h2><Eye size={18}/> Xem và điều khiển game</h2><p className="muted" role="status">{status}</p></div><span className={`pill ${fresh?'good':'neutral'}`}>{fresh?'Ảnh mới':'Chờ ảnh mới'}</span></div>
+  {error&&<div className="banner danger" role="alert"><AlertCircle size={18}/>{error}</div>}
+  <div className={`live-image ${lease?.ready?'manual':''}`}>{frame?<img src={'data:image/jpeg;base64,'+frame.jpeg} alt="Ảnh màn hình mới nhất từ thiết bị; bật Điều khiển tay để chạm hoặc vuốt" draggable={false} onPointerDown={pointerDown} onPointerUp={pointerUp} onPointerCancel={()=>{down.current=null;}}/>:<div className="empty">Đang chờ ảnh từ thiết bị…</div>}</div>
+  <p className="muted live-caption">{frame?`Nhận lúc ${new Date(frame.at).toLocaleTimeString('vi-VN')} · ${frame.width} × ${frame.height}${frame.game?'':' · Đang ngoài game, chỉ dùng Home hoặc Mở game'}`:'Ảnh chỉ truyền khi đang xem, không tự lưu vào lịch sử.'}</p>
+  <div className="toolbar-live">{lease?<button className="primary" disabled={pending||!lease.ready} onClick={()=>{if(send({type:'live.release',leaseId:lease.id})){setPending(true);}}}>Kết thúc điều khiển tay và farm tiếp</button>:<button className="primary" disabled={!ready||pending} onClick={acquire}><Hand size={17}/>Điều khiển tay</button>}
+   <button className="secondary" disabled={!canInput} onClick={()=>input('home')}><Home size={17}/>Home</button><button className="secondary" disabled={!canInput||!frame?.game} onClick={()=>input('back')}><ArrowLeft size={17}/>Back</button><button className="secondary" disabled={!canInput} onClick={()=>input('open')}><Play size={17}/>Mở game</button><button className="secondary" disabled={!canInput} onClick={()=>input('close')}><Square size={17}/>Đóng game</button><button className="secondary" onClick={()=>send({type:'live.capture'})}><RefreshCw size={17}/>Ảnh mới</button>
+  </div><p className="muted live-caption">Chỉ xem không ngắt farming. Khi tiếp quản, chạm vào ảnh để chạm trên máy; kéo để vuốt. Kết thúc sẽ đóng/mở game và farm tiếp, giữ quy tắc chờ 2 phút nếu ngắt giữa trận.</p>
+ </section>;
+}

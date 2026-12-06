@@ -6,12 +6,14 @@ import {WebSocketServer,WebSocket} from 'ws';
 import {createCommand,telemetry,ackSchema,eventSchema,VERSION,PHOTO_BYTES} from '@loot/shared';
 import {Store,Problem} from './store.js';
 import {token,hash} from './auth.js';
+import {LiveRelay,type LivePeer} from './live.js';
 export async function buildApp(store:Store,webOrigin:string) {
  const app=Fastify({logger:{redact:['req.headers.authorization','req.headers.cookie','body.password','body.currentPassword','body.newPassword','body.credential']},bodyLimit:600*1024,trustProxy:(_address,hop)=>hop===0});
  await app.register(rateLimit,{max:300,timeWindow:'1 minute'});
  const tickets=new Map<string,{role:'admin'|'device';id:string;digest:string;expires:number}>();
- const clients=new Set<{socket:WebSocket;role:'admin'|'device';id:string;digest:string}>();
- const wss=new WebSocketServer({noServer:true,maxPayload:8192});
+ const clients=new Set<{socket:WebSocket;role:'admin'|'device';id:string;digest:string;peer:LivePeer}>();
+ const live=new LiveRelay();
+ const wss=new WebSocketServer({noServer:true,maxPayload:750000});
  const notify=(deviceId:string,wakeDevice=true)=>{for(const c of clients) if(c.role==='admin'||wakeDevice&&c.id===deviceId) if(c.socket.readyState===WebSocket.OPEN)c.socket.send(JSON.stringify({type:'sync',deviceId}));};
  const bearer=(request:{headers:{authorization?:string}})=>request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{20,200})$/)?.[1]??'';
  const admin=async(request:{headers:{authorization?:string}})=>{if(!await store.authenticate(bearer(request)))throw new Problem(401,'Cần đăng nhập');};
@@ -23,7 +25,7 @@ export async function buildApp(store:Store,webOrigin:string) {
   if(e&&typeof e==='object'&&'statusCode' in e&&Number(e.statusCode)<500)return reply.code(Number(e.statusCode)).send({error:'Yêu cầu không hợp lệ hoặc quá giới hạn'});
   app.log.error({err:e},'Request failed');return reply.code(503).send({error:'Dịch vụ tạm chưa sẵn sàng; thử kết nối lại'});
  });
- app.get('/health',async()=>({ok:true,version:VERSION}));
+ app.get('/health',async()=>({ok:true,version:VERSION,features:['live-control'],commit:process.env.RENDER_GIT_COMMIT?.slice(0,40)??null}));
  app.post('/auth/login',{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async req=>{
   const password=z.string().min(1).max(256);
   const v=z.union([z.object({username:z.string().trim().regex(/^[a-zA-Z0-9._-]{3,32}$/),password}).strict(),z.object({email:z.email().max(254),password}).strict()]).parse(req.body);
@@ -43,7 +45,7 @@ export async function buildApp(store:Store,webOrigin:string) {
  app.post('/admin/pairing',async req=>{await admin(req);return store.pairing();});
  app.patch<{Params:{id:string}}>('/admin/devices/:id',async req=>{await admin(req);const v=z.object({name:z.string().trim().min(1).max(100)}).strict().parse(req.body);await store.rename(id(req.params.id),v.name);notify(req.params.id);return {ok:true};});
  app.delete<{Params:{id:string}}>('/admin/devices/:id',async req=>{await admin(req);await store.revoke(id(req.params.id));for(const c of clients)if(c.role==='device'&&c.id===req.params.id)c.socket.close(4001,'revoked');notify(req.params.id);return {ok:true};});
- app.post<{Params:{id:string}}>('/admin/devices/:id/commands',async req=>{await admin(req);const c=await store.enqueue(id(req.params.id),createCommand.parse(req.body));notify(req.params.id);return c;});
+ app.post<{Params:{id:string}}>('/admin/devices/:id/commands',async req=>{await admin(req);const c=await store.enqueue(id(req.params.id),createCommand.parse(req.body));if(['START','RESUME','STOP_NOW','STOP_AFTER_BATTLE'].includes(c.type))live.invalidate(req.params.id);notify(req.params.id);return c;});
  app.get<{Params:{id:string}}>('/admin/devices/:id/commands',async req=>{await admin(req);return {commands:await store.commands(id(req.params.id))};});
  app.get<{Params:{id:string}}>('/admin/devices/:id/sessions',async req=>{await admin(req);return {sessions:await store.sessions(id(req.params.id))};});
  app.get<{Params:{id:string};Querystring:{before?:string}}>('/admin/devices/:id/logs',async req=>{await admin(req);const before=z.coerce.number().int().positive().parse(req.query.before??Date.now()+1);return {events:await store.logs(id(req.params.id),before)};});
@@ -70,10 +72,27 @@ export async function buildApp(store:Store,webOrigin:string) {
   if(url.pathname!=='/realtime'||!entry||entry.expires<Date.now()||(entry.role==='admin'&&req.headers.origin!==webOrigin)) {socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');socket.destroy();return;}
   void store.authorizedDigest(entry.digest,entry.role).then(valid=>{
    if(!valid){socket.destroy();return;}
-   wss.handleUpgrade(req,socket,head,ws=>{const c={socket:ws,...entry};clients.add(c);ws.on('close',()=>clients.delete(c));ws.on('error',()=>clients.delete(c));ws.on('message',()=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'pong'}));});ws.send(JSON.stringify({type:'sync',connectionId:randomUUID()}));});
+   wss.handleUpgrade(req,socket,head,ws=>{
+    const peer:LivePeer={role:entry.role,id:entry.id,send:(message)=>{if(ws.readyState!==WebSocket.OPEN)return;if(ws.bufferedAmount>1500000){ws.terminate();return;}ws.send(JSON.stringify(message));}};
+    const c={socket:ws,...entry,peer};clients.add(c);live.attach(peer);
+    const closed=()=>{clients.delete(c);live.detach(peer);};ws.on('close',closed);ws.on('error',closed);
+    ws.on('message',(data,binary)=>{void (async()=>{
+     if(binary||entry.role==='admin'&&Buffer.byteLength(data.toString())>8192){ws.close(1009,'payload limit');return;}
+     let message:Record<string,unknown>;try{message=JSON.parse(data.toString());}catch{peer.send({type:'pong'});return;}
+     if(typeof message.type!=='string'||!message.type.startsWith('live.')){peer.send({type:'pong'});return;}
+     try {
+      if(message.type==='live.watch'&&entry.role==='admin') {
+       const deviceId=id(message.deviceId);const d=await store.device(deviceId);
+       if(d.revoked)throw new Problem(404,'Thiết bị đã thu hồi');
+       if(ws.readyState===WebSocket.OPEN)live.watch(peer,deviceId);
+      }else live.message(peer,message);
+     }catch{peer.send({type:'live.error',message:'Không mở được phiên xem/điều khiển'});}
+    })().catch(()=>ws.close(1011,'live error'));});
+    ws.send(JSON.stringify({type:'sync',connectionId:randomUUID()}));
+   });
   }).catch(()=>socket.destroy());
  });
- const heartbeat=setInterval(()=>{for(const c of clients){c.socket.ping();}},30000);heartbeat.unref();
+ let pulse=0;const heartbeat=setInterval(()=>{live.tick();if(++pulse%10!==0)return;for(const c of clients){c.socket.ping();void store.authorizedDigest(c.digest,c.role).then(valid=>{if(!valid)c.socket.close(4001,'session expired');}).catch(()=>c.socket.close(1011,'auth unavailable'));}},3000);heartbeat.unref();
  app.addHook('onClose',async()=>{clearInterval(heartbeat);for(const c of clients)c.socket.terminate();wss.close();});
  return app;
 }
