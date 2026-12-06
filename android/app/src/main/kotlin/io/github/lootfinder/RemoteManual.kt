@@ -24,24 +24,32 @@ internal class ManualLease(val id:String,val revision:Long,var expires:Long) {
     }
 }
 
+internal data class ManualFrame(val id:String,val at:Long,val width:Int,val height:Int,val game:Boolean,val canStartBattle:Boolean)
+internal class ManualFrames {
+    private val values=ArrayDeque<ManualFrame>()
+    fun clear()=values.clear()
+    fun add(frame:ManualFrame) {
+        values.removeAll {frame.at-it.at>5000||it.width!=frame.width||it.height!=frame.height||it.game!=frame.game}
+        values.addFirst(frame);while(values.size>4)values.removeLast()
+    }
+    fun get(id:String,now:Long)=values.firstOrNull {it.id==id&&now-it.at in 0..5000}
+}
+
 /** Main-thread owner of manual input. Disconnect never means 'resume farming'. */
 internal object RemoteManual {
     private val main=Handler(Looper.getMainLooper())
     private val images=Executors.newSingleThreadExecutor {r->Thread(r,"LootLiveImage").apply {isDaemon=true}}
     private var lease:ManualLease?=null
     private var captureBusy=false
-    private var frameId=""
-    private var frameAt=0L
+    private val frames=ManualFrames()
     private var width=0
     private var height=0
-    private var frameGame=false
-    private var frameCanStartBattle=false
     private var pixels:ByteBuffer?=null
     private fun now()=SystemClock.elapsedRealtime()
     private fun valid(l:ManualLease)=lease===l&&now()<l.expires&&RemoteHub.manualRevision()==l.revision&&RemoteHub.desired()==RemoteDesired.PAUSED&&(l.stopFence.isEmpty()||l.stopFence==RemoteHub.updateFence())
     fun active()=lease?.let {valid(it)}==true
     fun abort() {main.post {lease?.let {l->send("live.abort"){put("leaseId",l.id)}};cancel()}}
-    fun cancel() {lease=null;frameId=""}
+    fun cancel() {lease=null;frames.clear()}
     private fun send(type:String,build:JSONObject.()->Unit={}) {RemoteHub.sendLive(JSONObject().put("type",type).apply(build))}
     fun receive(context:Context,value:JSONObject) {main.post {
         when(value.optString("type")) {
@@ -97,7 +105,7 @@ internal object RemoteManual {
                     captureBusy=false
                     result.onSuccess {bytes->
                         if(bytes.size>512*1024)return@onSuccess
-                        frameId=id;frameAt=at;frameGame=game;frameCanStartBattle=battle.second;width=w;height=h
+                        frames.add(ManualFrame(id,at,w,h,game,battle.second));width=w;height=h
                         if(battle.first&&captureLease!=null&&lease===captureLease&&captureLease.ready&&valid(captureLease))RemoteHub.noteManualBattle()
                         send("live.frame"){put("requestId",requestId);put("frameId",id);put("width",w);put("height",h);put("game",game);put("jpeg",Base64.encodeToString(bytes,Base64.NO_WRAP))}
                     }.onFailure {send("live.error"){put("message","Không xử lý được ảnh")}}
@@ -111,11 +119,12 @@ internal object RemoteManual {
         fun ack(ok:Boolean,message:String="") {send("live.ack"){put("leaseId",l.id);put("id",id);put("ok",ok);put("message",message)}}
         val kind=v.optString("kind")
         if(!valid(l)||!l.accept(v.optString("leaseId"),v.optInt("sequence"),now())){ack(false,"Quyền thao tác hết hạn hoặc sai thứ tự");return}
-        val frameValid=v.optString("frameId")==frameId&&now()-frameAt<=5000&&v.optInt("width")==width&&v.optInt("height")==height
-        if(!frameValid||WakeActivity.screenState(context)!="AWAKE"||kind in listOf("tap","swipe","back")&&(!frameGame||!GestureService.inGame)) {l.busy=false;ack(false,"Ảnh cũ, màn hình đổi hoặc đang ngoài game");return}
+        val frame=frames.get(v.optString("frameId"),now())
+        val frameValid=frame!=null&&v.optInt("width")==frame.width&&v.optInt("height")==frame.height&&frame.width==width&&frame.height==height
+        if(!frameValid||WakeActivity.screenState(context)!="AWAKE"||kind in listOf("tap","swipe","back")&&(frame?.game!=true||!GestureService.inGame)) {l.busy=false;ack(false,"Ảnh cũ, màn hình đổi hoặc đang ngoài game");return}
         fun coordinate(name:String,size:Int):Float?=v.optDouble(name).takeIf {it.isFinite()&&it in 0.0..1.0}?.let {(it*(size-1)).toFloat()}
-        val acceptedFrame=frameId;val deadline=frameAt+5000
-        val allowed={valid(l)&&l.busy&&now()<deadline&&frameId==acceptedFrame&&WakeActivity.screenState(context)=="AWAKE"}
+        val acceptedFrame=requireNotNull(frame);val deadline=acceptedFrame.at+5000
+        val allowed={valid(l)&&l.busy&&now()<deadline&&width==acceptedFrame.width&&height==acceptedFrame.height&&WakeActivity.screenState(context)=="AWAKE"}
         val done:(Boolean)->Unit={ok->main.post {if(lease===l){l.busy=false;ack(ok,if(ok)"Android đã thực hiện thao tác" else "Thao tác bị ngắt")}}}
         when(kind) {
             "close"->{
@@ -128,7 +137,7 @@ internal object RemoteManual {
                 val x=coordinate("x",width);val y=coordinate("y",height)
                 if(x==null||y==null){l.busy=false;ack(false,"Điểm không hợp lệ");return}
                 // A touch in preview may start the attack before another frame arrives.
-                if(frameCanStartBattle)RemoteHub.noteManualBattle()
+                if(acceptedFrame.canStartBattle)RemoteHub.noteManualBattle()
                 if(kind=="tap")GestureService.tap(x,y,allowed,done)
                 else {val tx=coordinate("toX",width);val ty=coordinate("toY",height);val duration=v.optInt("duration")
                     if(tx==null||ty==null||duration !in 100..5000){l.busy=false;ack(false,"Vuốt không hợp lệ");return}

@@ -15,7 +15,7 @@ export class LiveRelay {
  private watchers=new Map<LivePeer,string>();
  private devices=new Map<string,LivePeer>();
  private leases=new Map<string,Lease>();
- private frames=new Map<string,Frame>();
+ private frames=new Map<string,Frame[]>();
  private captures=new Map<string,{id:string;at:number}>();
  private captureAt=new Map<string,number>();
  constructor(private now=Date.now){}
@@ -30,7 +30,7 @@ export class LiveRelay {
  private error(peer:LivePeer,message:string){peer.send({type:'live.error',message});}
  invalidate(id:string,message='Có lệnh điều khiển mới hơn'){this.cancel(id,message);this.frames.delete(id);}
  private cancel(id:string,message:string){const l=this.leases.get(id);if(!l)return;this.leases.delete(id);l.device.send({type:'live.cancel',leaseId:l.id});l.owner.send({type:'live.ended',leaseId:l.id,message});}
- tick(){for(const [id,l]of this.leases)if(this.now()>=l.expires||l.pending&&this.now()>=l.pending.expires)this.cancel(id,'Hết thời hạn điều khiển; máy giữ tạm dừng');for(const [id,f]of this.frames)if(this.now()-f.at>15000)this.frames.delete(id);for(const [id,c]of this.captures)if(this.now()-c.at>10000)this.captures.delete(id);}
+ tick(){for(const [id,l]of this.leases)if(this.now()>=l.expires||l.pending&&this.now()>=l.pending.expires)this.cancel(id,'Hết thời hạn điều khiển; máy giữ tạm dừng');for(const [id,f]of this.frames)if(!f.some(v=>this.now()-v.at<=5000))this.frames.delete(id);for(const [id,c]of this.captures)if(this.now()-c.at>10000)this.captures.delete(id);}
  /** Caller authorizes watch against its device store before calling this method. */
  watch(peer:LivePeer,id:string){if(peer.role!=='admin')return;const previous=this.watchers.get(peer);if(previous&&previous!==id&&this.leases.get(previous)?.owner===peer)this.cancel(previous,'Đã chuyển thiết bị');this.watchers.set(peer,id);peer.send({type:'live.watching',deviceId:id});}
  message(peer:LivePeer,raw:unknown){
@@ -60,7 +60,7 @@ export class LiveRelay {
   }
   if(m.type==='live.input'){
    const parsed=input.safeParse(m);if(!parsed.success){this.error(peer,'Thao tác không hợp lệ');return;}
-   const v=parsed.data,frame=this.frames.get(deviceId);
+   const v=parsed.data,frame=this.frames.get(deviceId)?.find(f=>f.id===v.frameId);
    if(!lease.ready||lease.pending||v.sequence!==lease.sequence+1){this.error(peer,'Chờ máy xác nhận thao tác trước');return;}
    if(!frame||frame.id!==v.frameId||this.now()-frame.at>5000||['tap','swipe','back'].includes(v.kind)&&!frame.game){this.error(peer,'Ảnh cũ hoặc đang ngoài game; hãy nhận ảnh mới');return;}
    lease.sequence=v.sequence;lease.pending={id:v.id,expires:this.now()+10000};device.send({...v,ttl:5000,width:frame.width,height:frame.height});
@@ -74,7 +74,7 @@ export class LiveRelay {
    if(!parsed.success)return;const f=parsed.data,c=this.captures.get(peer.id);
    if(!c||c.id!==f.requestId||this.now()-c.at>10000||!this.hasWatchers(peer.id))return;
    const bytes=Buffer.from(f.jpeg,'base64');if(bytes.length>512*1024||bytes[0]!==255||bytes[1]!==216||bytes.at(-2)!==255||bytes.at(-1)!==217)return;
-   this.captures.delete(peer.id);this.frames.set(peer.id,{id:f.frameId,at:this.now(),width:f.width,height:f.height,game:f.game});
+   this.captures.delete(peer.id);const previous=(this.frames.get(peer.id)??[]).filter(v=>this.now()-v.at<=5000&&v.width===f.width&&v.height===f.height&&v.game===f.game);this.frames.set(peer.id,[{id:f.frameId,at:this.now(),width:f.width,height:f.height,game:f.game},...previous].slice(0,4));
    for(const [w,id]of this.watchers)if(id===peer.id)w.send({...f,receivedAt:this.now()});return;
   }
   const lease=this.leases.get(peer.id);if(!lease||lease.device!==peer||lease.id!==m.leaseId)return;

@@ -13,6 +13,13 @@ function fixture(){
 test('watching and receiving frames never acquires control or pauses farmer',()=>{
  const f=fixture(),id=f.frame();assert.equal(f.a.messages.at(-1).frameId,id);assert.equal(f.d.messages.some(m=>m.type==='live.acquire'),false);
 });
+
+test('auto-refresh preserves a recent frame while the user finishes a pointer gesture',()=>{
+ const f=fixture(),frameId=f.frame(),leaseId=f.acquire();f.relay.message(f.d.p,{type:'live.ready',leaseId,ok:true});
+ f.advance(2000);f.frame();
+ f.relay.message(f.a.p,{type:'live.input',id:randomUUID(),leaseId,frameId,sequence:1,kind:'swipe',x:.4,y:.4,toX:.5,toY:.5,duration:500});
+ assert.equal(f.d.messages.at(-1).type,'live.input');assert.equal(f.d.messages.at(-1).frameId,frameId);
+});
 test('input waits for pause ACK and rejects competing admin window',()=>{
  const f=fixture(),frameId=f.frame(),leaseId=f.acquire();
  const value={type:'live.input',id:randomUUID(),leaseId,frameId,sequence:1,kind:'tap',x:.4,y:.6};
