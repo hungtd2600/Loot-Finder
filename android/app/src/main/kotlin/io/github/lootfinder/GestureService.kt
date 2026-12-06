@@ -82,37 +82,44 @@ class GestureService : AccessibilityService() {
             main.post {
                 if(!valid()) return@post done(false)
                 val service=active ?: return@post done(false)
-                service.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    android.net.Uri.parse("package:$GAME")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-                var clicked=false
+                if(runCatching {service.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:$GAME")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))}.isFailure) {
+                    done(false);return@post
+                }
+                val flow=ForceStopFlow()
                 val deadline=SystemClock.uptimeMillis()+8000
-                fun click(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
+                fun finish(closed:Boolean) {
+                    if(valid())service.performGlobalAction(GLOBAL_ACTION_HOME)
+                    // Do not enqueue Home after the caller has already launched the game.
+                    main.postDelayed({done(closed&&valid())},400)
+                }
+                fun target(node: android.view.accessibility.AccessibilityNodeInfo): android.view.accessibility.AccessibilityNodeInfo {
                     var current: android.view.accessibility.AccessibilityNodeInfo?=node
                     repeat(5) {
-                        val target=current ?: return false
-                        if(target.isEnabled && target.isClickable) return target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
-                        current=target.parent
+                        val candidate=current ?: return node
+                        if(!candidate.isEnabled||candidate.isClickable)return candidate
+                        current=candidate.parent
                     }
-                    return false
+                    return node
                 }
                 fun poll() {
                     if(!valid()) {done(false);return}
                     val root=service.rootInActiveWindow
                     val settings=root?.packageName?.toString()?.contains("settings")==true
                     if(settings) {
-                        val labels=if(clicked) listOf("OK","Buộc dừng","Force stop") else listOf("Buộc dừng","Force stop")
-                        val nodes=labels.flatMap {root.findAccessibilityNodeInfosByText(it)}
-                        if(!clicked) {
-                            val target=nodes.firstOrNull {it.isEnabled}
-                            if(target==null && nodes.isNotEmpty()) {home(valid);done(true);return}
-                            if(target!=null && click(target)) clicked=true
-                        } else {
-                            val confirm=nodes.firstOrNull {it.text?.toString()?.equals("OK",ignoreCase=true)==true}
-                            if(confirm!=null && click(confirm)) {main.postDelayed({home(valid);done(true)},500);return}
-                            if(nodes.isNotEmpty() && nodes.none {it.isEnabled}) {home(valid);done(true);return}
+                        val gameDetails=root.findAccessibilityNodeInfosByText("Clash of Clans").any {it.text?.toString()?.equals("Clash of Clans",ignoreCase=true)==true}
+                        val stopLabels=listOf("Buộc dừng","Force stop")
+                        val stop=stopLabels.flatMap {root.findAccessibilityNodeInfosByText(it)}
+                            .firstOrNull {node->stopLabels.any {it.equals(node.text?.toString(),ignoreCase=true)}}?.let(::target)
+                        val confirm=root.findAccessibilityNodeInfosByViewId("android:id/button1").firstOrNull {it.isEnabled&&it.isClickable}
+                        when(flow.observe(gameDetails,stop?.isEnabled,confirm!=null)) {
+                            ForceStopFlow.Action.STOP->if(stop?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)!=true){finish(false);return}
+                            ForceStopFlow.Action.CONFIRM->if(confirm?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)!=true){finish(false);return}
+                            ForceStopFlow.Action.DONE->{finish(true);return}
+                            ForceStopFlow.Action.WAIT->Unit
                         }
                     }
-                    if(SystemClock.uptimeMillis()>=deadline) {home(valid);done(false)} else main.postDelayed({poll()},400)
+                    if(SystemClock.uptimeMillis()>=deadline) finish(false) else main.postDelayed({poll()},400)
                 }
                 main.postDelayed({poll()},700)
             }

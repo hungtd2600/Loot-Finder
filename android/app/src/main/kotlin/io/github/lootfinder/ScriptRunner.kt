@@ -13,10 +13,11 @@ import kotlin.math.min
 
 /** One worker owns observations, commands and durable progress. All automation decisions live here. */
 internal class ScriptRunner(private val context: Context, private var config: ScriptConfig,
-    private var limit: Int, private var limits: IntArray, resume: Boolean = false) {
+    private var limit: Int, private var limits: IntArray, resume: Boolean = false, deferOpen:Boolean=false) {
     private val thread = HandlerThread("ScriptRunner").apply { start() }
     private val worker = Handler(thread.looper)
     private val store = context.getSharedPreferences("script_session", Context.MODE_PRIVATE)
+    private val restartPending = resume && store.getString("phase",null)=="RESTART"
     private val sessionId = if(resume) store.getString("session_id",null) ?: java.util.UUID.randomUUID().toString() else java.util.UUID.randomUUID().toString()
     private var house = if(resume) store.getInt("house",0) else 0
     private val profile = requireNotNull(ResourceProfile.read(context, config.size))
@@ -94,7 +95,10 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
     init {
         require(config.missing().isEmpty())
         require(limits.size == 3 && limits.all { it >= 0 })
-        if (resume) {val restored=RecoveryFlow.restore(now(),store.getString("phase",null),store.getLong("until",0),store.getBoolean("engaged",false));phase=restored.phase;until=restored.until}
+        if (resume) {
+            if(restartPending){phase="RESTART";until=store.getLong("until",0)}
+            else {val restored=RecoveryFlow.restore(now(),store.getString("phase",null),store.getLong("until",0),store.getBoolean("engaged",false));phase=restored.phase;until=restored.until}
+        }
         store.edit().putBoolean("running", true).putString("profile", config.profileId)
             .putInt("limit", limit).putString("limits", limits.joinToString(",")).commit()
         report("Bắt đầu ${config.profileId}; ngưỡng=${limits.joinToString()}; số trận=$limit; tiếp tục=$resume")
@@ -103,7 +107,9 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         persist()
         GestureService.sampleButton({ stop() }, { report("Không hiện được nút Dừng nổi") }, "Dừng Loot Finder")
         GestureService.toolVisible=false
-        if(phase=="RECOVER") GestureService.home {alive && phase=="RECOVER"} else openGame()
+        if(!deferOpen&&!restartPending) {
+            if(phase=="RECOVER") GestureService.home {alive && phase=="RECOVER"} else openGame()
+        }
         worker.postDelayed(::capture, 1200)
     }
     private fun now() = System.currentTimeMillis()
@@ -176,6 +182,43 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         report(if(phase=="RECOVER")"Tiếp tục từ web: giữ hạn phục hồi, còn ${(until-now()).coerceAtLeast(0)/1000} giây" else "Tiếp tục từ web: nhận lại màn trước khi triển khai");persist()
         done()
     }}
+    /** Web RESUME starts a fresh game process; internal drain-resume keeps its current battle. */
+    fun remoteRestart(allowed:()->Boolean,done:(String?)->Unit) {worker.post {
+        if(!alive||!allowed()){done("Đã có yêu cầu mới hơn");return@post}
+        val reopenAt=RecoveryFlow.restartUntil(now(),phase,until,engaged||ownsBattle)
+        gestureToken++;busy=false;captureToken++;capturePending=false
+        val restartToken=gestureToken
+        remotePaused=false;remotePausedAt=0;toolPausedAt=0;outsideSince=0
+        remoteReobserve=false;reobserveUntil=0;drainDone=null
+        manualQueue=null;selected=false;manualInFlight=false;selecting=false
+        engaged=false;ownsBattle=false;resultSeen=false;zoomed=false;speedUsed=false
+        spellPhase=false;unit=0;used=0;ability=0;abilityPending=null;abilityObserveUntil=0
+        pending=null;previousLoot=null;stableLoot=0;lastLootScene=null
+        oldScene=null;nextScene=null;nextFrames=0;sawNextGone=false
+        blockedCandidate="";blockedSince=0;popupKey=null;popupFrames=0;popupTapped=false;popupAbsentFrames=0
+        phase="RESTART";until=reopenAt;nextAt=0;failures=0
+        GestureService.toolVisible=false
+        report("Tiếp tục từ web: buộc dừng Clash of Clans, bỏ tiến độ triển khai cũ; giữ $complete/$limit trận và ngưỡng ${limits.toList()}")
+        persist()
+        val valid={alive&&!remotePaused&&phase=="RESTART"&&gestureToken==restartToken&&allowed()}
+        GestureService.closeGame(valid) {closed -> worker.post restartClosed@{
+            if(!valid()){done("Đã dừng hoặc có yêu cầu mới hơn");return@restartClosed}
+            if(!closed) {
+                diagnostic("Không xác nhận được Buộc dừng Clash of Clans; không mở lại hoặc gửi thao tác farm")
+                remotePaused=true;remotePausedAt=now();persist()
+                done("Không buộc dừng được Clash of Clans; kiểm tra Cài đặt Android và Trợ năng");return@restartClosed
+            }
+            if(now()<until) {
+                phase="RECOVER"
+                report("Đã buộc dừng game; chờ phục hồi còn ${(until-now()+999)/1000} giây rồi tự mở lại và tìm nhà")
+            }else {
+                phase="NAV";until=now()+90000;nextAt=now()+1200
+                report("Đã buộc dừng game; mở lại từ đầu để tìm nhà và farm")
+                openGame()
+            }
+            persist();done(null)
+        }}
+    }}
     fun remoteDrain(done:()->Unit) {worker.post {
         val sentArmy=manualInFlight||(manualQueue?.cursor?:0)>0
         if(!engaged&&!sentArmy&&phase !in listOf("RETURN","RESULT"))remotePause(done)
@@ -227,6 +270,8 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
     private fun capture() {
         if (!alive) return
         if(remotePaused){worker.postDelayed(::capture,650);return}
+        // Settings and its confirmation dialog belong only to closeGame(), never the game observer.
+        if(phase=="RESTART"){worker.postDelayed(::capture,650);return}
         when(RecoveryFlow.capture(phase,GestureService.inTool,toolPausedAt!=0L,GestureService.inGame,now(),until)) {
             RecoveryFlow.Capture.TOOL->{pauseForTool();worker.postDelayed(::capture,650);return}
             RecoveryFlow.Capture.WAIT_RECOVERY,RecoveryFlow.Capture.OPEN_GAME->{
@@ -577,10 +622,13 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
     companion object {
         @Volatile var current: ScriptRunner? = null
         @Volatile var status = "Chưa chạy kịch bản điểm chạm"
-        fun start(context: Context, config: ScriptConfig, limit: Int, limits: IntArray, resume: Boolean = false, restore:Boolean=false) {
+        fun start(context: Context, config: ScriptConfig, limit: Int, limits: IntArray, resume: Boolean = false, restore:Boolean=false,
+            restartGame:Boolean=false,restartAllowed:()->Boolean={RemoteHub.desired()==RemoteDesired.RUNNING},restarted:(String?)->Unit={}) {
             check(current == null)
             RemoteHub.init(context);if(!restore)RemoteHub.localStart()
-            current = ScriptRunner(context.applicationContext, ScriptConfig(context.applicationContext,config.profileId), limit, limits.copyOf(), resume)
+            val runner=ScriptRunner(context.applicationContext, ScriptConfig(context.applicationContext,config.profileId), limit, limits.copyOf(), resume,deferOpen=restartGame)
+            current=runner
+            if(restartGame||runner.restartPending)runner.remoteRestart(restartAllowed,restarted)
         }
     }
 }

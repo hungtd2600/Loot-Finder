@@ -168,9 +168,16 @@ internal object RemoteHub {
     private fun resume(id:String,resume:Boolean) {
         val context=requireNotNull(app)
         val state=snapshot();check(state.getBoolean("ready")) {state.getJSONArray("missing").toString()}
+        val revision=db.policy().controlRevision
+        val allowed={db.policy().let {it.controlRevision==revision&&it.desired==RemoteDesired.RUNNING}}
+        val restarted:(String?)->Unit={error ->
+            val valid=allowed()
+            if(error!=null&&valid)synchronized(lock){val p=db.policy();if(p.controlRevision==revision){p.desired=RemoteDesired.PAUSED;db.savePolicy(p)}}
+            complete(id,if(error==null&&valid)"completed" else "rejected",if(!valid)"Đã có yêu cầu mới hơn" else error?:"Đã buộc dừng game: ${ScriptRunner.status}")
+        }
         val runner=ScriptRunner.current
         if(runner!=null){
-            if(resume){val revision=db.policy().controlRevision;runner.remoteResume {val valid=db.policy().let {it.controlRevision==revision&&it.desired==RemoteDesired.RUNNING};complete(id,if(valid)"completed" else "rejected",if(valid)"Đã tiếp nhận Tiếp tục: ${ScriptRunner.status}" else "Đã có yêu cầu mới hơn")};return}
+            if(resume){runner.remoteRestart(allowed,restarted);return}
             check(runner.isRemotePaused){"Dừng phiên hiện tại trước khi tạo phiên mới"}
             val revision=db.policy().controlRevision
             runner.stop("Kết thúc phiên cũ để mở phiên mới",resumable=true) {main.post {
@@ -184,8 +191,8 @@ internal object RemoteHub {
         val settings=RunSettings(context,profileId)
         val count=if(resume)session.getInt("limit",settings.battleLimit) else settings.battleLimit
         val limits=if(resume)session.getString("limits",null)?.split(',')?.map(String::toInt)?.toIntArray()?:settings.limits else settings.limits
-        ScriptRunner.start(context,cfg,count,limits,resume&&session.contains("session_id"))
-        complete(id,"completed","Đã khởi động controller: ${ScriptRunner.status}")
+        ScriptRunner.start(context,cfg,count,limits,resume&&session.contains("session_id"),restartGame=resume,restartAllowed=allowed,restarted=restarted)
+        if(!resume)complete(id,"completed","Đã khởi động controller: ${ScriptRunner.status}")
     }
     private fun complete(id:String,state:String,message:String) {if(!::db.isInitialized)return;db.finish(id,state,message);inFlight.remove(id);event("REMOTE",nullable(snapshot(),"sessionId"),"$state: $message",id);connection.requestSync()}
     data class Applied(val script:ScriptConfig?,val settings:RemoteRunConfig?,val error:String?=null)
