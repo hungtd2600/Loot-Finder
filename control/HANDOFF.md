@@ -6,6 +6,8 @@ Cập nhật 06/12: APK **0.5.1-resume** đã cài trên tablet và chép `Downl
 
 Website: <https://loot-finder-control-hungtd2600.vercel.app>
 
+APK mới nhất **0.5.3** (code 12): **Tiếp tục phiên** buộc dừng game rồi mở lại để tìm nhà/farm; vẫn giữ cooldown giữa trận và bộ đếm. Chi tiết/giới hạn kiểm thử trong [ghi chú 0.5.3](../android/TESTING-2026-12-06-REMOTE-RESTART.md). File `Loot-Finder-0.5.3.apk`, **22.633.796 byte**, SHA-256 `9731aa46ed037ff84dbd4cfbf5d94b77eb1b14ef03a78f11ddefbf7d2ea9b529`. Tải ở [/download](https://loot-finder-control-hungtd2600.vercel.app/download). Cùng chữ ký cũ, cập nhật giữ cấu hình; chưa tự mở khóa màn hình. Không cài lên thiết bị trong lần phát hành này.
+
 Cập nhật tải ứng dụng 06/12: favicon kính lúp/đồng vàng và trang công khai [/download](https://loot-finder-control-hungtd2600.vercel.app/download), có nút tải ở màn đăng nhập và trang quản trị. APK **0.5.2** (code 11), ARM64/Android 11+, **22.617.416 byte**, SHA-256 `3937f19aac50859226eab3d5a8e438e06d221e260864345e9189dd59f50d3f42`, được phân phối qua GitHub Releases. Build release không debuggable, giữ chữ ký cũ để cập nhật tại chỗ; hướng dẫn ký/phát hành trong [android/RELEASE.md](../android/RELEASE.md). Bản này bao gồm sửa Resume 0.5.1 đã thử thành công. Không tự cài hoặc khởi chạy phiên trên thiết bị trong lần phát hành web này.
 
 API: <https://loot-finder-api.onrender.com> · health: `/health`

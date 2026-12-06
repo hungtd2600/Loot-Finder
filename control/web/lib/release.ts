@@ -1,8 +1,8 @@
 export const apkRelease = {
- version: '0.5.2',
- versionCode: 11,
- fileName: 'Loot-Finder-0.5.2.apk',
- url: 'https://github.com/hungtd2600/Loot-Finder/releases/download/v0.5.2/Loot-Finder-0.5.2.apk',
- sha256: '3937f19aac50859226eab3d5a8e438e06d221e260864345e9189dd59f50d3f42',
- bytes: 22617416
+ version: '0.5.3',
+ versionCode: 12,
+ fileName: 'Loot-Finder-0.5.3.apk',
+ url: 'https://github.com/hungtd2600/Loot-Finder/releases/download/v0.5.3/Loot-Finder-0.5.3.apk',
+ sha256: '9731aa46ed037ff84dbd4cfbf5d94b77eb1b14ef03a78f11ddefbf7d2ea9b529',
+ bytes: 22633796
 } as const;
