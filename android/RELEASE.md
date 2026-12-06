@@ -1,6 +1,6 @@
 # Android release
 
-Current distribution: **0.5.3**, versionCode **12**, ARM64. Screen capture requires Android 11 or newer (the package minSdk remains 28).
+Current distribution: **0.5.5**, versionCode **14**, ARM64. Screen capture requires Android 11 or newer (the package minSdk remains 28).
 
 Build with Java 17+, Android SDK/NDK and the Rust Android target configured as in the project setup. Supply signing credentials through environment variables, never source control:
 
@@ -23,3 +23,10 @@ Keep the keystore and password backed up privately. The local copy is under igno
 Before publishing: verify the APK with `apksigner verify --verbose --print-certs`, check versionCode/ABI and a non-debuggable manifest, run unit tests/lint, calculate SHA-256, and upload the APK plus checksum to GitHub Releases. Update `control/web/lib/release.ts` with the exact filename, version, size, digest and immutable release URL. Publish the release before deploying the website link. Do not overwrite an existing version's asset; use a new version for changed binaries.
 
 Downloads: <https://loot-finder-control-hungtd2600.vercel.app/download>
+
+
+0.5.4/code 13 remains a superseded prerelease used during tablet validation; 0.5.5/code 14 fixes the live refresh/input race. Do not replace either immutable GitHub asset.
+
+The in-app updater validates GitHub HTTPS redirects, bounded size, SHA-256, exact package/version and the installed signing certificate. Android install-source authorization and Update confirmation may still be required. On a running session it waits for village, replaces in place and synchronizes durable commands before auto-resume; newer Stop fences win. Install the first updater manually in place without uninstalling.
+
+QA baseline APKs are kept only under ignored `.toolchain/upgrade-tablet/`; the 0.5.5-qa baseline uses code 13 deliberately so the real Update path can install the official code 14 release. Never upload a QA baseline as an official release.
