@@ -1,6 +1,6 @@
 # Tiếp tục phiên bằng khởi động lại game · 06/12/2026
 
-Thay đổi này chỉ được lưu trong mã nguồn, chưa đóng gói/cài/phát hành APK. Bản 0.5.2 đang tải trên web vẫn dùng hành vi trước thay đổi.
+Thay đổi này thuộc bản phát hành **0.5.3** (versionCode 12), thay cho hành vi Tiếp tục cũ của bản 0.5.2. Chưa cài hoặc kiểm thử luồng Buộc dừng trên thiết bị thật; các kiểm tra dưới đây chạy ở mức mã nguồn/biên dịch.
 
 ## Hành vi mới
 

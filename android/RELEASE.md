@@ -1,6 +1,6 @@
 # Android release
 
-Current distribution: **0.5.2**, versionCode **11**, ARM64. Screen capture requires Android 11 or newer (the package minSdk remains 28).
+Current distribution: **0.5.3**, versionCode **12**, ARM64. Screen capture requires Android 11 or newer (the package minSdk remains 28).
 
 Build with Java 17+, Android SDK/NDK and the Rust Android target configured as in the project setup. Supply signing credentials through environment variables, never source control:
 
