@@ -5,9 +5,9 @@ export interface LivePeer {role:'admin'|'device';id:string;send:(message:unknown
 type Lease={id:string;owner:LivePeer;device:LivePeer;ready:boolean;expires:number;sequence:number;pending?:{id:string;expires:number}};
 type Frame={id:string;at:number;width:number;height:number;game:boolean};
 const identifier=z.uuid();
-const input=z.object({type:z.literal('live.input'),id:identifier,leaseId:identifier,frameId:identifier,sequence:z.number().int().positive(),kind:z.enum(['tap','swipe','home','back','open','close']),x:z.number().min(0).max(1).optional(),y:z.number().min(0).max(1).optional(),toX:z.number().min(0).max(1).optional(),toY:z.number().min(0).max(1).optional(),duration:z.number().int().min(100).max(5000).optional()}).strict().superRefine((v,c)=>{
- if(['tap','swipe'].includes(v.kind)&&(v.x===undefined||v.y===undefined))c.addIssue({code:'custom',message:'Missing point'});
- if(v.kind==='swipe'&&(v.toX===undefined||v.toY===undefined||v.duration===undefined))c.addIssue({code:'custom',message:'Missing swipe endpoint'});
+const input=z.object({type:z.literal('live.input'),id:identifier,leaseId:identifier,frameId:identifier,sequence:z.number().int().positive(),kind:z.enum(['tap','swipe','double','hold','drag','pinch','insert','enter','text','recents','notifications','settings','lock','home','back','open','close']),x:z.number().min(0).max(1).optional(),y:z.number().min(0).max(1).optional(),toX:z.number().min(0).max(1).optional(),toY:z.number().min(0).max(1).optional(),duration:z.number().int().min(100).max(10000).optional(),text:z.string().max(4000).optional()}).strict().superRefine((v,c)=>{
+ if(['tap','swipe','double','hold','drag','pinch'].includes(v.kind)&&(v.x===undefined||v.y===undefined))c.addIssue({code:'custom',message:'Missing point'});
+ if(['swipe','drag','pinch'].includes(v.kind)&&(v.toX===undefined||v.toY===undefined||v.duration===undefined))c.addIssue({code:'custom',message:'Missing swipe endpoint'});
 });
 
 /** Ephemeral frames and short-lived input, deliberately separate from durable farm commands. */
@@ -62,8 +62,8 @@ export class LiveRelay {
    const parsed=input.safeParse(m);if(!parsed.success){this.error(peer,'Thao tác không hợp lệ');return;}
    const v=parsed.data,frame=this.frames.get(deviceId)?.find(f=>f.id===v.frameId);
    if(!lease.ready||lease.pending||v.sequence!==lease.sequence+1){this.error(peer,'Chờ máy xác nhận thao tác trước');return;}
-   if(!frame||frame.id!==v.frameId||this.now()-frame.at>5000||['tap','swipe','back'].includes(v.kind)&&!frame.game){this.error(peer,'Ảnh cũ hoặc đang ngoài game; hãy nhận ảnh mới');return;}
-   lease.sequence=v.sequence;lease.pending={id:v.id,expires:this.now()+10000};device.send({...v,ttl:5000,width:frame.width,height:frame.height});
+   if(!frame||frame.id!==v.frameId||this.now()-frame.at>5000){this.error(peer,'Ảnh cũ hoặc đang ngoài game; hãy nhận ảnh mới');return;}
+   lease.sequence=v.sequence;lease.pending={id:v.id,expires:this.now()+Math.max(10000,(v.duration??0)+4000)};device.send({...v,ttl:5000,width:frame.width,height:frame.height});
   }
  }
  private fromDevice(peer:LivePeer,m:Record<string,unknown>){

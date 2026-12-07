@@ -29,9 +29,10 @@ internal object RemoteHub {
     fun init(context:Context) {synchronized(lock){
         if(app!=null)return
         app=context.applicationContext;db=RemoteStore(app!!);secrets=RemoteSecrets(app!!)
-        connection=RemoteConnection(db,::snapshot,::receive,{value->app?.let {RemoteManual.receive(it,value)}},{app?.let {AppUpdater.synced(it)}})
+        connection=RemoteConnection(db,::snapshot,::receive,{value->app?.let {RemoteManual.receive(it,value)}},{app?.let {AppUpdater.synced(it);workspacePoll(it)}})
         binding=secrets.read()?.let {runCatching {JSONObject(it)}.getOrNull()}
         AppUpdater.init(app!!)
+        RemotePush.init(app!!)
         db.cleanup()
         binding?.let {connection.start(it.getString("endpoint"),it.getString("credential"))}
     }}
@@ -44,7 +45,7 @@ internal object RemoteHub {
                     require(answer.getInt("version")==1)
                     val value=JSONObject().put("endpoint",client.base.toString()).put("name",name.trim()).put("id",answer.getString("id")).put("credential",answer.getString("credential"))
                     synchronized(lock){db.newBinding(if(ScriptRunner.current?.isRemotePaused==false)RemoteDesired.RUNNING else RemoteDesired.PAUSED);inFlight.clear()}
-                    secrets.save(value.toString());binding=value
+                    secrets.save(value.toString());binding=value;RemotePush.init(app!!)
                     connection.start(value.getString("endpoint"),value.getString("credential"))
                 }
             }.exceptionOrNull()?.message
@@ -59,6 +60,9 @@ internal object RemoteHub {
         }
     }
     fun sendLive(value:JSONObject)=::connection.isInitialized&&connection.sendLive(value)
+    private fun workspacePoll(context:Context) {val b=binding?:return;RemoteWorkspace.poll(context){RemoteTransport(b.getString("endpoint"),b.getString("credential"))}}
+    fun pushSync(){if(::connection.isInitialized)connection.requestSync()}
+    fun pushToken(token:String){if(!::connection.isInitialized)return;connection.submit {binding?.let {b->runCatching {RemoteTransport(b.getString("endpoint"),b.getString("credential")).use {it.json("POST","/device/push",JSONObject().put("token",token))}}}}}
     fun paired()=binding!=null
     fun updateFence()=synchronized(lock){if(!::db.isInitialized)"" else db.policy().let {"${it.controlRevision}:${it.localStopAt}:${db.meta("localControlEpoch")?:"0"}"}}
     fun resumeAfterUpdate(expectedFence:String) {main.post {
@@ -67,8 +71,7 @@ internal object RemoteHub {
     }}
     fun manualRevision()=synchronized(lock){db.policy().controlRevision}
     fun pauseForManual(done:(String?)->Unit) {
-        val state=snapshot()
-        if(!state.getBoolean("ready")){done(state.getJSONArray("missing").toString());return}
+        if(!GestureService.connected){done("Cần bật Trợ năng Loot Finder");return}
         localStop(cancelManual=false)
         val runner=ScriptRunner.current
         if(runner==null)done(null)else runner.remotePause {main.post {done(null)}}
@@ -79,6 +82,7 @@ internal object RemoteHub {
     }
     fun finishManual(revision:Long,expectedFence:String) {main.post {
         if(manualRevision()!=revision||updateFence()!=expectedFence||desired()!=RemoteDesired.PAUSED)return@post
+        if(!snapshot().getBoolean("ready")){event("REMOTE",null,"Đã trả điều khiển; chưa đủ cấu hình để farm");return@post}
         localStart()
         runCatching {resume(UUID.randomUUID().toString(),true)}.onFailure {localStop();event("REMOTE",null,"Không tiếp tục sau điều khiển tay: ${it.message}")}
     }}
@@ -151,7 +155,7 @@ internal object RemoteHub {
             .put("phase",if(running==null||desired()==RemoteDesired.PAUSED)"PAUSED" else saved.optString("phase",session.getString("phase","NAV")?:"NAV"))
             .put("desired",if(running==null)"PAUSED" else desired().name).put("completed",saved.optInt("completed",session.getInt("complete",0))).put("house",saved.optInt("house",session.getInt("house",0)))
             .put("configRevision",appliedRevision()).put("pendingRevision",db.meta("pending")?.let {runCatching {JSONObject(it).getLong("revision")}.getOrNull()}?:0)
-            .put("screenState",screen).put("configReady",configReady).put("apkVersion",AppUpdater.version(context)).put("apkVersionCode",AppUpdater.installed(context)).put("updateState",AppUpdater.state(context)).put("updateMessage",AppUpdater.status(context).take(500)).put("capabilities",JSONArray(listOf("wake","live","update"))).put("ready",missing.isEmpty()).put("missing",JSONArray(missing.take(100))).put("profiles",profiles).put("config",config).put("message",ScriptRunner.status.take(2000))
+            .put("screenState",screen).put("configReady",configReady).put("apkVersion",AppUpdater.version(context)).put("apkVersionCode",AppUpdater.installed(context)).put("updateState",AppUpdater.state(context)).put("updateMessage",AppUpdater.status(context).take(500)).put("capabilities",JSONArray(listOf("wake","live","update","gestures-v2","text-v1"))).put("ready",missing.isEmpty()).put("missing",JSONArray(missing.take(100))).put("profiles",profiles).put("config",config).put("message",ScriptRunner.status.take(2000))
     }
     private fun nullable(o:JSONObject,key:String)=if(o.isNull(key))null else o.optString(key).takeIf {it.isNotEmpty()}
     private fun receive(value:JSONObject) {

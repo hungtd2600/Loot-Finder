@@ -48,8 +48,8 @@ android {
         applicationId = "io.github.lootfinder"
         minSdk = 28
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.5.5"
+        versionCode = 15
+        versionName = "0.6.0"
         ndk { abiFilters.add("arm64-v8a") }
     }
     sourceSets.getByName("main").jniLibs.directories.add(arm64Library.get().asFile.absolutePath)
@@ -86,6 +86,7 @@ tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.co
 }
 
 dependencies {
+    implementation("com.google.firebase:firebase-messaging:25.0.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     testImplementation("junit:junit:4.13.2")

@@ -1,0 +1,42 @@
+import './env.js';
+import assert from 'node:assert/strict';
+import {randomUUID,randomBytes,createHash} from 'node:crypto';
+import {connect,rows} from './db.js';
+import {Store} from './store.js';
+import {hash} from './auth.js';
+import {buildApp} from './app.js';
+const db=connect(),id=randomUUID(),job=randomUUID(),artifact=randomUUID();
+const admin=randomBytes(32).toString('base64url'),device=randomBytes(32).toString('base64url');
+const app=await buildApp(new Store(db),'https://example.com');
+const headers=(token:string)=>({authorization:'Bearer '+token});
+try{
+ await db.execute('INSERT INTO admin_sessions(digest,expires_at,admin_id) VALUES(?,?,?)',[hash(admin),Date.now()+60000,'owner']);
+ await db.execute('INSERT INTO devices(id,name,model,token_hash,created_at) VALUES(?,?,?,?,?)',[id,'QA temporary workspace','test-only',hash(device),Date.now()]);
+ assert.equal((await app.inject({url:'/device/workspace',headers:headers(admin)})).statusCode,401);
+ const request={id:job,kind:'READ',payload:{}};
+ assert.equal((await app.inject({method:'POST',url:`/admin/devices/${id}/workspace`,headers:headers(admin),payload:request})).statusCode,200);
+ assert.equal((await app.inject({method:'POST',url:`/admin/devices/${id}/workspace`,headers:headers(admin),payload:{...request,kind:'DELETE'}})).statusCode,409);
+ assert.equal((await app.inject({url:'/device/workspace',headers:headers(device)})).json().jobs[0].id,job);
+ await app.inject({method:'POST',url:`/device/workspace/${job}`,headers:headers(device),payload:{state:'completed',result:{revision:'test'}}});
+ assert.equal((await app.inject({url:`/admin/devices/${id}/workspace/${job}`,headers:headers(admin)})).json().result.revision,'test');
+ const data=Buffer.from('workspace artifact fixture'),sha=createHash('sha256').update(data).digest('hex');
+ assert.equal((await app.inject({method:'POST',url:'/device/artifacts',headers:headers(device),payload:{id:artifact,name:'fixture.zip',bytes:data.length,sha}})).statusCode,200);
+ for(let n=0;n<2;n++)assert.equal((await app.inject({method:'POST',url:`/device/artifacts/${artifact}/0`,headers:{...headers(device),'content-type':'application/octet-stream'},payload:data})).statusCode,200);
+ assert.equal((await app.inject({method:'POST',url:`/device/artifacts/${artifact}/0`,headers:{...headers(device),'content-type':'application/octet-stream'},payload:Buffer.alloc(data.length)})).statusCode,409);
+ assert.equal((await app.inject({method:'POST',url:`/device/artifacts/${artifact}/ready`,headers:headers(device),payload:{}})).statusCode,200);
+ const [saved]=await rows<{expires_at:number}>(db,'SELECT expires_at FROM remote_artifacts WHERE id=?',[artifact]);assert.ok(Number(saved!.expires_at)>Date.now()+86300000);
+ const ticket=(await app.inject({url:`/admin/devices/${id}/artifacts/${artifact}/ticket`,headers:headers(admin)})).json();
+ assert.deepEqual((await app.inject(ticket.path)).rawPayload,data);
+ assert.equal((await app.inject(ticket.path)).statusCode,401);
+ await db.execute('UPDATE remote_artifacts SET expires_at=? WHERE id=?',[Date.now()-1,artifact]);
+ assert.equal((await app.inject({url:`/admin/devices/${id}/artifacts/${artifact}`,headers:headers(admin)})).statusCode,404);
+ console.log('PASS real TiDB: role isolation, durable jobs, conflicting replay, chunk retry/checksum, 24h expiry, single-use download ticket.');
+}finally{
+ await app.close();
+ await db.execute('DELETE FROM remote_parts WHERE artifact_id=?',[artifact]);
+ await db.execute('DELETE FROM remote_artifacts WHERE id=?',[artifact]);
+ await db.execute('DELETE FROM remote_jobs WHERE id=? AND device_id=?',[job,id]);
+ await db.execute('DELETE FROM devices WHERE id=?',[id]);
+ await db.execute('DELETE FROM admin_sessions WHERE digest=?',[hash(admin)]);
+ await db.end();
+}

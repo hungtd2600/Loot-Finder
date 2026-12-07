@@ -24,7 +24,7 @@ internal class ManualLease(val id:String,val revision:Long,var expires:Long) {
     }
 }
 
-internal data class ManualFrame(val id:String,val at:Long,val width:Int,val height:Int,val game:Boolean,val canStartBattle:Boolean)
+internal data class ManualFrame(val id:String,val at:Long,val width:Int,val height:Int,val game:Boolean,val canStartBattle:Boolean,val focus:String?=null)
 internal class ManualFrames {
     private val values=ArrayDeque<ManualFrame>()
     fun clear()=values.clear()
@@ -92,7 +92,8 @@ internal object RemoteManual {
         GestureService.snapshot {bitmap,error ->
             if(bitmap==null){captureBusy=false;send("live.error"){put("message",error?:"Không chụp được màn hình")};return@snapshot}
             val id=UUID.randomUUID().toString();val at=now();val game=GestureService.inGame;val w=bitmap.width;val h=bitmap.height
-            val inspect=game
+            val focus=GestureService.focusToken
+            val inspect=game && active()
             val captureLease=lease
             images.execute {
                 val battle=if(inspect)runCatching {battleState(context,bitmap)}.getOrDefault(true to true)else false to false
@@ -105,7 +106,7 @@ internal object RemoteManual {
                     captureBusy=false
                     result.onSuccess {bytes->
                         if(bytes.size>512*1024)return@onSuccess
-                        frames.add(ManualFrame(id,at,w,h,game,battle.second));width=w;height=h
+                        frames.add(ManualFrame(id,at,w,h,game,battle.second,focus));width=w;height=h
                         if(battle.first&&captureLease!=null&&lease===captureLease&&captureLease.ready&&valid(captureLease))RemoteHub.noteManualBattle()
                         send("live.frame"){put("requestId",requestId);put("frameId",id);put("width",w);put("height",h);put("game",game);put("jpeg",Base64.encodeToString(bytes,Base64.NO_WRAP))}
                     }.onFailure {send("live.error"){put("message","Không xử lý được ảnh")}}
@@ -121,9 +122,9 @@ internal object RemoteManual {
         if(!valid(l)||!l.accept(v.optString("leaseId"),v.optInt("sequence"),now())){ack(false,"Quyền thao tác hết hạn hoặc sai thứ tự");return}
         val frame=frames.get(v.optString("frameId"),now())
         val frameValid=frame!=null&&v.optInt("width")==frame.width&&v.optInt("height")==frame.height&&frame.width==width&&frame.height==height
-        if(!frameValid||WakeActivity.screenState(context)!="AWAKE"||kind in listOf("tap","swipe","back")&&(frame?.game!=true||!GestureService.inGame)) {l.busy=false;ack(false,"Ảnh cũ, màn hình đổi hoặc đang ngoài game");return}
+        if(!frameValid||!GestureService.displayMatches(width,height)||WakeActivity.screenState(context)!="AWAKE") {l.busy=false;ack(false,"Ảnh cũ, màn hình đổi hoặc đang ngoài game");return}
         fun coordinate(name:String,size:Int):Float?=v.optDouble(name).takeIf {it.isFinite()&&it in 0.0..1.0}?.let {(it*(size-1)).toFloat()}
-        val acceptedFrame=requireNotNull(frame);val deadline=acceptedFrame.at+5000
+        val acceptedFrame=requireNotNull(frame);val deadline=now()+v.optInt("duration",500).coerceIn(100,10000)+3000L
         val allowed={valid(l)&&l.busy&&now()<deadline&&width==acceptedFrame.width&&height==acceptedFrame.height&&WakeActivity.screenState(context)=="AWAKE"}
         val done:(Boolean)->Unit={ok->main.post {if(lease===l){l.busy=false;ack(ok,if(ok)"Android đã thực hiện thao tác" else "Thao tác bị ngắt")}}}
         when(kind) {
@@ -133,16 +134,23 @@ internal object RemoteManual {
                 RemoteHub.noteManualBattle()
                 GestureService.closeGame({valid(l)&&l.busy&&now()<closeDeadline&&WakeActivity.screenState(context)=="AWAKE"},done)
             }
-            "tap","swipe"->{
+            "tap","swipe","double","hold","drag","pinch"->{
                 val x=coordinate("x",width);val y=coordinate("y",height)
                 if(x==null||y==null){l.busy=false;ack(false,"Điểm không hợp lệ");return}
                 // A touch in preview may start the attack before another frame arrives.
                 if(acceptedFrame.canStartBattle)RemoteHub.noteManualBattle()
                 if(kind=="tap")GestureService.tap(x,y,allowed,done)
+                else if(kind=="double"||kind=="hold")GestureService.manualGesture(kind,x,y,x,y,v.optInt("duration",650).coerceIn(100,10000),allowed,done)
                 else {val tx=coordinate("toX",width);val ty=coordinate("toY",height);val duration=v.optInt("duration")
-                    if(tx==null||ty==null||duration !in 100..5000){l.busy=false;ack(false,"Vuốt không hợp lệ");return}
-                    GestureService.swipe(x,y,tx,ty,duration,allowed,done)}
+                    if(tx==null||ty==null||duration !in 100..10000||(kind=="pinch"&&((2*x-tx<0 || 2*x-tx>=width) || (2*y-ty<0 || 2*y-ty>=height)))){l.busy=false;ack(false,"Vuốt không hợp lệ");return}
+                    if(kind=="swipe")GestureService.swipe(x,y,tx,ty,duration.coerceAtMost(5000),allowed,done)
+                    else GestureService.manualGesture(kind,x,y,tx,ty,duration,allowed,done)}
             }
+            "text","insert","enter"->GestureService.text(v.optString("text").take(4000),kind=="insert",kind=="enter",acceptedFrame.focus,allowed,done)
+            "recents"->GestureService.systemAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS,allowed,done)
+            "notifications"->GestureService.systemAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS,allowed,done)
+            "settings"->GestureService.systemAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS,allowed,done)
+            "lock"->GestureService.systemAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN,allowed,done)
             "home"->GestureService.manualHome(allowed,done)
             "back"->GestureService.back(allowed,done)
             "open"->{val intent=context.packageManager.getLaunchIntentForPackage(GestureService.GAME)

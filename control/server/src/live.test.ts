@@ -6,7 +6,7 @@ function fixture(){
  let time=1000;const relay=new LiveRelay(()=>time);
  const peer=(role:'device'|'admin',id:string)=>{const messages:any[]=[];const p:LivePeer={role,id,send:m=>messages.push(m)};relay.attach(p);return {p,messages};};
  const d=peer('device','device-A'),a=peer('admin','owner'),b=peer('admin','owner');relay.watch(a.p,d.p.id);
- const frame=()=>{relay.message(a.p,{type:'live.capture'});const requestId=d.messages.at(-1).requestId;const frameId=randomUUID();relay.message(d.p,{type:'live.frame',requestId,frameId,width:2304,height:1440,game:true,jpeg:Buffer.from([255,216,0,0,255,217]).toString('base64')});return frameId;};
+ const frame=(game=true)=>{relay.message(a.p,{type:'live.capture'});const requestId=d.messages.at(-1).requestId;const frameId=randomUUID();relay.message(d.p,{type:'live.frame',requestId,frameId,width:2304,height:1440,game,jpeg:Buffer.from([255,216,0,0,255,217]).toString('base64')});return frameId;};
  const acquire=()=>{relay.message(a.p,{type:'live.acquire'});const leaseId=d.messages.at(-1).leaseId;return leaseId;};
  return {relay,d,a,b,frame,acquire,advance:(n:number)=>time+=n};
 }
@@ -85,4 +85,19 @@ test('in-flight timeout, device replacement and rotated credentials never inheri
  const messages:any[]=[];f.relay.attach({role:'device',id:'device-A',send:m=>messages.push(m)});
  f.relay.message(f.d.p,{type:'live.ready',leaseId:oldLease,ok:true});assert.equal(messages.length,0);
  assert.ok(f.a.messages.some(m=>m.type==='live.ended'&&m.leaseId===oldLease));
+});
+
+test('manual gestures can operate outside game but still require a fresh leased frame',()=>{
+ const f=fixture(),frameId=f.frame(false),leaseId=f.acquire();f.relay.message(f.d.p,{type:'live.ready',leaseId,ok:true});
+ f.relay.message(f.a.p,{type:'live.input',id:randomUUID(),leaseId,frameId,sequence:1,kind:'double',x:.4,y:.5});
+ assert.equal(f.d.messages.at(-1).kind,'double');
+ f.relay.message(f.d.p,{type:'live.ack',leaseId,id:f.d.messages.at(-1).id,ok:true});
+ f.advance(5001);f.relay.message(f.a.p,{type:'live.input',id:randomUUID(),leaseId,frameId,sequence:2,kind:'back'});
+ assert.equal(f.a.messages.at(-1).type,'live.error');
+});
+test('long drag completion budget is separate from freshness at admission',()=>{
+ const f=fixture(),frameId=f.frame(),leaseId=f.acquire();f.relay.message(f.d.p,{type:'live.ready',leaseId,ok:true});
+ f.relay.message(f.a.p,{type:'live.input',id:randomUUID(),leaseId,frameId,sequence:1,kind:'drag',x:.2,y:.3,toX:.8,toY:.5,duration:10000});
+ assert.equal(f.d.messages.at(-1).kind,'drag');f.advance(11000);f.relay.tick();assert.notEqual(f.a.messages.at(-1).type,'live.ended');
+ f.advance(3001);f.relay.tick();assert.equal(f.a.messages.at(-1).type,'live.ended');
 });

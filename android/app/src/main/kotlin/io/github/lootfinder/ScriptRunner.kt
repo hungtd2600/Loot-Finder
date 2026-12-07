@@ -80,7 +80,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
     private val army get() = config.units.filter { it.kind != 2 }
     private val spells get() = config.units.filter { it.kind == 2 }
     private val useSpeed get()=RunSettings(context,config.profileId).useSpeed
-    private val actionSpeed = DeviceActionSpeed(context,config.size).percent
+    private var actionSpeed = DeviceActionSpeed(context,config.size).percent
     private val deploying get() = phase in listOf("SELECT","DEPLOY","VERIFY","ABILITIES","GROUP_READ","GROUP_SEND","GROUP_VERIFY")
     private val captureInterval get() = if(deploying) ScriptRules.actionDelay(650,actionSpeed).coerceAtLeast(350) else 650L
     private fun actionDelay(milliseconds: Int) = if(deploying) ScriptRules.actionDelay(milliseconds,actionSpeed) else milliseconds.toLong()
@@ -233,6 +233,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
     }}
     private fun atVillage():Boolean {
         if(AppUpdater.atVillage())return false
+        runCatching {RemoteWorkspace.applyPending(context)}.onSuccess {id->if(id==config.profileId){config=ScriptConfig(context,id);limits=RunSettings(context,id).limits;limit=RunSettings(context,id).battleLimit;actionSpeed=DeviceActionSpeed(context,config.size).percent}}.onFailure {report("Workspace: ${it.message}");remotePause {};return false}
         val update=RemoteHub.applyPending()
         if(update?.error!=null){remotePause {};report("Cấu hình từ web chưa dùng được: ${update.error}");return false}
         if(update?.script!=null&&update.settings!=null) {
@@ -251,6 +252,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
             val file = File(directory, "${now()}-${phase.lowercase()}.png")
             RemoteHub.diagnostic(image,reason,phase,sessionId)
             file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            RemoteWorkspace.recordFailure(context,file,reason,sessionId,phase,JSONObject().put("profileId",config.profileId).put("units",org.json.JSONArray(config.units.map {it.json()})).put("anchors",org.json.JSONArray(config.anchors.map {it.json()})).put("gold",limits[0]).put("elixir",limits[1]).put("dark",limits[2]).put("camera",org.json.JSONArray(listOf(config.up,config.left,config.down,config.settle,config.readTimeout))))
             if(deploying) (slotUnit ?: activeUnits.getOrNull(unit))?.let {u ->
                 val source=(listOf(u.source)+u.sources).getOrElse(sourceIndex) {u.source}
                 val x=(source.x-80).coerceIn(0,image.width-1);val y=(source.y-100).coerceIn(0,image.height-1)

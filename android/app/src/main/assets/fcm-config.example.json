@@ -1,0 +1,6 @@
+{
+  "applicationId": "1:YOUR_SENDER_ID:android:YOUR_APP_ID",
+  "apiKey": "YOUR_FIREBASE_ANDROID_API_KEY",
+  "senderId": "YOUR_SENDER_ID",
+  "projectId": "YOUR_FIREBASE_PROJECT_ID"
+}

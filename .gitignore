@@ -17,3 +17,5 @@ dist/
 !.env.example
 .vercel/
 *.tsbuildinfo
+
+/android/app/src/main/assets/fcm-config.json

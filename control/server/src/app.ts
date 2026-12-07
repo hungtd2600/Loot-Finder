@@ -1,3 +1,6 @@
+import {sendPush} from './push.js';
+import {rows} from './db.js';
+import {workspaceRoutes} from './workspace.js';
 import Fastify from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import {z} from 'zod';
@@ -14,18 +17,20 @@ export async function buildApp(store:Store,webOrigin:string) {
  const clients=new Set<{socket:WebSocket;role:'admin'|'device';id:string;digest:string;peer:LivePeer}>();
  const live=new LiveRelay();
  const wss=new WebSocketServer({noServer:true,maxPayload:750000});
- const notify=(deviceId:string,wakeDevice=true)=>{for(const c of clients) if(c.role==='admin'||wakeDevice&&c.id===deviceId) if(c.socket.readyState===WebSocket.OPEN)c.socket.send(JSON.stringify({type:'sync',deviceId}));};
+ const notify=(deviceId:string,wakeDevice=true)=>{if(wakeDevice)void rows<{push_token:string|null}>(store.db,'SELECT push_token FROM devices WHERE id=? AND revoked_at IS NULL',[deviceId]).then(r=>{if(r[0]?.push_token)return sendPush(r[0].push_token);}).catch(()=>{});for(const c of clients) if(c.role==='admin'||wakeDevice&&c.id===deviceId) if(c.socket.readyState===WebSocket.OPEN)c.socket.send(JSON.stringify({type:'sync',deviceId}));};
  const bearer=(request:{headers:{authorization?:string}})=>request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{20,200})$/)?.[1]??'';
  const admin=async(request:{headers:{authorization?:string}})=>{if(!await store.authenticate(bearer(request)))throw new Problem(401,'Cần đăng nhập');};
  const device=async(request:{headers:{authorization?:string}})=>{const id=await store.authenticate(bearer(request),true);if(!id)throw new Problem(401,'Máy chưa ghép hoặc đã thu hồi');return id;};
  const id=(value:unknown)=>z.uuid().parse(value);
+ app.post('/device/push',async req=>{const d=await device(req);const v=z.object({token:z.string().min(10).max(4096)}).strict().parse(req.body);await store.db.execute('UPDATE devices SET push_token=? WHERE id=?',[v.token,d]);return {ok:true};});
+ await workspaceRoutes(app,store,admin,device,notify);
  app.setErrorHandler((e,_request,reply)=>{
   if(e instanceof z.ZodError) return reply.code(400).send({error:'Dữ liệu không hợp lệ',details:e.issues.map(i=>i.message)});
   if(e instanceof Problem)return reply.code(e.status).send({error:e.message});
   if(e&&typeof e==='object'&&'statusCode' in e&&Number(e.statusCode)<500)return reply.code(Number(e.statusCode)).send({error:'Yêu cầu không hợp lệ hoặc quá giới hạn'});
   app.log.error({err:e},'Request failed');return reply.code(503).send({error:'Dịch vụ tạm chưa sẵn sàng; thử kết nối lại'});
  });
- app.get('/health',async()=>({ok:true,version:VERSION,features:['live-control'],commit:process.env.RENDER_GIT_COMMIT?.slice(0,40)??null}));
+ app.get('/health',async()=>({ok:true,version:VERSION,features:['live-control','workspace-v1','artifact-download','push-configurable'],commit:process.env.RENDER_GIT_COMMIT?.slice(0,40)??null}));
  app.post('/auth/login',{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async req=>{
   const password=z.string().min(1).max(256);
   const v=z.union([z.object({username:z.string().trim().regex(/^[a-zA-Z0-9._-]{3,32}$/),password}).strict(),z.object({email:z.email().max(254),password}).strict()]).parse(req.body);

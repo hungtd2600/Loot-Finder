@@ -50,11 +50,16 @@ internal class AppData private constructor(private val context: Context) {
         fun commit():Boolean {update {s->val row=s.optJSONObject(name) ?: JSONObject().also {s.put(name,it)};changes.forEach {(k,v)->if(v==null) row.remove(k) else row.put(k,v)}};return true}
         fun apply() {commit()}
     }
-    @Synchronized fun export(output:OutputStream,width:Int,height:Int) {
-        val files=directory.walkTopDown().filter {it.isFile && ArchiveRules.validPath(it.relativeTo(directory).invariantSeparatorsPath) && it.name!="manifest.json"}.toList();val rows=JSONArray()
-        val borrowed=object:java.io.FilterOutputStream(output) {override fun close() {flush()}}
-        ZipOutputStream(borrowed).use {zip->files.forEach {file->val path=file.relativeTo(directory).invariantSeparatorsPath;rows.put(JSONObject().put("path",path).put("size",file.length()).put("sha256",hash(file)));zip.putNextEntry(ZipEntry(path));file.inputStream().use {it.copyTo(zip)};zip.closeEntry()}
-            zip.putNextEntry(ZipEntry("manifest.json"));zip.write(JSONObject().put("format","loot-finder").put("version",1).put("width",width).put("height",height).put("files",rows).toString().toByteArray());zip.closeEntry()}
+    @Synchronized fun snapshotSections()=JSONObject(document.getJSONObject("sections").toString())
+    fun export(output:OutputStream,width:Int,height:Int) {
+        val snapshot=synchronized(this) {directory to document.toString().toByteArray()}
+        val files=snapshot.first.walkTopDown().filter {it.isFile && ArchiveRules.validPath(it.relativeTo(snapshot.first).invariantSeparatorsPath) && it.name !in listOf("manifest.json","data.json")}.toList()
+        val rows=JSONArray();val borrowed=object:java.io.FilterOutputStream(output) {override fun close() {flush()}}
+        ZipOutputStream(borrowed).use {zip->
+            fun entry(path:String,input:InputStream) {val digest=MessageDigest.getInstance("SHA-256");var count=0L;zip.putNextEntry(ZipEntry(path));input.use {source->val b=ByteArray(65536);while(true){val n=source.read(b);if(n<0)break;zip.write(b,0,n);digest.update(b,0,n);count+=n}};zip.closeEntry();rows.put(JSONObject().put("path",path).put("size",count).put("sha256",digest.digest().joinToString(""){"%02x".format(it)}))}
+            entry("data.json",snapshot.second.inputStream());files.forEach {entry(it.relativeTo(snapshot.first).invariantSeparatorsPath,it.inputStream())}
+            zip.putNextEntry(ZipEntry("manifest.json"));zip.write(JSONObject().put("format","loot-finder").put("version",1).put("width",width).put("height",height).put("files",rows).toString().toByteArray());zip.closeEntry()
+        }
     }
     @Synchronized fun restore(input:InputStream,width:Int,height:Int):File {
         check(ScriptRunner.current==null && !context.getSharedPreferences("script_session",0).getBoolean("running",false)) {"Bấm Dừng phiên trước khi nhập"}

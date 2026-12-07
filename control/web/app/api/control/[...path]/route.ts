@@ -3,7 +3,7 @@ import {NextRequest,NextResponse} from 'next/server';
 export const dynamic='force-dynamic';
 export const maxDuration=120;
 const cookieName='loot_session';
-const allowed=[/^auth\/(login|logout|account|password)$/,/^admin\/devices$/,/^admin\/pairing$/,/^admin\/devices\/[a-f0-9-]{36}(\/(commands|logs|photos|sessions)(\/[a-f0-9-]{36})?)?$/,/^realtime\/ticket$/];
+const allowed=[/^admin\/devices\/[a-f0-9-]{36}\/artifacts\/[a-f0-9-]{36}\/ticket$/,/^auth\/(login|logout|account|password)$/,/^admin\/devices$/,/^admin\/pairing$/,/^admin\/devices\/[a-f0-9-]{36}(\/(commands|logs|photos|sessions|workspace|artifacts)(\/[a-f0-9-]{36})?)?$/,/^realtime\/ticket$/];
 async function handle(req:NextRequest,context:{params:Promise<{path:string[]}>}) {
  const path=(await context.params).path.join('/');
  if(!allowed.some(p=>p.test(path)))return NextResponse.json({error:'Không tìm thấy API'},{status:404});
@@ -17,10 +17,11 @@ async function handle(req:NextRequest,context:{params:Promise<{path:string[]}>})
  const url=new URL(path+req.nextUrl.search,backend.href.replace(/\/?$/,'/'));
  try {
   const upstream=await fetch(url,{method:req.method,headers:{'Content-Type':'application/json',...(credential?{Authorization:`Bearer ${credential}`}:{})},body:['GET','HEAD'].includes(req.method)?undefined:await req.text(),cache:'no-store',signal:AbortSignal.timeout(90000)});
+  if(path.endsWith('/ticket')&&path.includes('/artifacts/')&&upstream.ok){const v=await upstream.json();return NextResponse.json({...v,url:new URL(v.path,backend).href});}
   if(path==='auth/login'&&upstream.ok){const value=await upstream.json();if(typeof value.token!=='string')throw Error('Invalid login');jar.set(cookieName,value.token,{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',path:'/',maxAge:7*86400});return NextResponse.json({ok:true});}
   if((['auth/logout','auth/password'].includes(path)&&upstream.ok)||upstream.status===401)jar.delete(cookieName);
   if(path==='realtime/ticket'&&upstream.ok){const value=await upstream.json();const ws=new URL('/realtime',backend);ws.protocol=backend.protocol==='https:'?'wss:':'ws:';return NextResponse.json({...value,url:ws.href});}
-  return new NextResponse(await upstream.arrayBuffer(),{status:upstream.status,headers:{'Content-Type':upstream.headers.get('content-type')??'application/json','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
+  return new NextResponse(upstream.body,{status:upstream.status,headers:{'Content-Type':upstream.headers.get('content-type')??'application/json','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',...(upstream.headers.get('content-disposition')?{'Content-Disposition':upstream.headers.get('content-disposition')!}:{})}});
  }catch{return NextResponse.json({error:'Chưa kết nối được backend. Render Free có thể đang khởi động lại; hãy thử lại.'},{status:503});}
 }
 export const GET=handle,POST=handle,PATCH=handle,DELETE=handle;
