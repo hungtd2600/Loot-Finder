@@ -23,6 +23,7 @@ try{
  assert.equal((await app.inject({method:'POST',url:'/device/artifacts',headers:headers(device),payload:{id:artifact,name:'fixture.zip',bytes:data.length,sha}})).statusCode,200);
  for(let n=0;n<2;n++)assert.equal((await app.inject({method:'POST',url:`/device/artifacts/${artifact}/0`,headers:{...headers(device),'content-type':'application/octet-stream'},payload:data})).statusCode,200);
  assert.equal((await app.inject({method:'POST',url:`/device/artifacts/${artifact}/0`,headers:{...headers(device),'content-type':'application/octet-stream'},payload:Buffer.alloc(data.length)})).statusCode,409);
+ const status=(await app.inject({method:'POST',url:'/device/artifacts',headers:headers(device),payload:{id:artifact,name:'fixture.zip',bytes:data.length,sha}})).json();assert.deepEqual(status.parts,[0]);
  assert.equal((await app.inject({method:'POST',url:`/device/artifacts/${artifact}/ready`,headers:headers(device),payload:{}})).statusCode,200);
  const [saved]=await rows<{expires_at:number}>(db,'SELECT expires_at FROM remote_artifacts WHERE id=?',[artifact]);assert.ok(Number(saved!.expires_at)>Date.now()+86300000);
  const ticket=(await app.inject({url:`/admin/devices/${id}/artifacts/${artifact}/ticket`,headers:headers(admin)})).json();

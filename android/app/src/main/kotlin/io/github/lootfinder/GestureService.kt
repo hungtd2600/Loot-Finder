@@ -251,10 +251,10 @@ class GestureService : AccessibilityService() {
         }
         fun systemAction(action:Int,valid:()->Boolean,done:(Boolean)->Unit) {main.post {done(valid()&&active?.performGlobalAction(action)==true)}}
         fun displayMatches(width:Int,height:Int):Boolean {val service=active?:return false;val size=android.graphics.Point();service.getSystemService(android.view.WindowManager::class.java).defaultDisplay.getRealSize(size);return size.x==width&&size.y==height}
-        val focusToken:String? get()=active?.rootInActiveWindow?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)?.let {"${it.windowId}:${it.hashCode()}:${it.viewIdResourceName}"}
+        val focusToken:String? get()=active?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)?.let {"${it.windowId}:${it.hashCode()}:${it.viewIdResourceName}"}
         fun text(value:String,insert:Boolean,enter:Boolean,expected:String?,valid:()->Boolean,done:(Boolean)->Unit) {main.post {
-            val node=active?.rootInActiveWindow?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
-            if(!valid()||expected==null||expected!=focusToken||node?.isEditable!=true){done(false);return@post}
+            val node=active?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
+            if(!valid()||expected==null||expected!=focusToken||node?.isEditable!=true){android.util.Log.i("LootRemote","Text rejected editable=${node?.isEditable} focused=${focusToken!=null} same=${expected==focusToken}");done(false);return@post}
             if(enter){done(android.os.Build.VERSION.SDK_INT>=30&&node.performAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id));return@post}
             val old=node.text?.toString()?:"";val start=node.textSelectionStart;val end=node.textSelectionEnd
             if(insert&&(start !in 0..old.length||end !in start..old.length)){done(false);return@post}

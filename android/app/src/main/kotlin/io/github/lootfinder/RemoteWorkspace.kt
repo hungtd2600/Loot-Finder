@@ -27,6 +27,7 @@ internal object RemoteWorkspace {
                         .also {android.util.AtomicFile(receipt).let {a->val out=a.startWrite();try{out.write(it.toString().toByteArray());a.finishWrite(out)}catch(e:Exception){a.failWrite(out);throw e}}}
                 }
                 c.json("POST","/device/workspace/$id",response)
+                File(context.cacheDir,"$id.zip").delete();File(context.cacheDir,"$id.png").delete()
             }
         }}catch(_:Exception){}finally{busy.set(false)}}
     }
@@ -55,8 +56,10 @@ internal object RemoteWorkspace {
         }
         if(kind=="READ")return JSONObject().put("revision",revision(context)).put("sections",data.snapshotSections()).put("pending",File(context.filesDir,"workspace/pending.json").exists()).put("errors",JSONArray(File(context.filesDir,"workspace/errors").listFiles()?.sortedByDescending {it.lastModified()}?.mapNotNull {runCatching {JSONObject(File(it,"failure.json").readText()).let {v->JSONObject().put("id",v.getString("id")).put("at",v.getLong("at")).put("reason",v.getString("reason"))}}.getOrNull()}?:emptyList<JSONObject>()))
         if(kind=="EXPORT"||kind=="CAPTURE"||kind=="IMAGE") {
-            val file=File(context.cacheDir,"$job."+if(kind in listOf("CAPTURE","IMAGE"))"png" else "zip")
-            if(!file.exists()) {
+            val finished=File(context.cacheDir,"$job."+if(kind in listOf("CAPTURE","IMAGE"))"png" else "zip")
+            val file=if(finished.exists())finished else File(context.cacheDir,finished.name+".part")
+            if(!finished.exists()) {
+                file.delete()
                 if(kind=="IMAGE") {val imageId=v.getString("imageId");require(SampleImages.validId(imageId));File(data.directory,"images/$imageId.png").copyTo(file)} else if(kind=="CAPTURE") {
                     val latch=java.util.concurrent.CountDownLatch(1);var error:String?=null
                     GestureService.snapshot {image,e->try {if(image==null)error=e?:"Không có ảnh" else file.outputStream().use {image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)}}finally{image?.recycle();latch.countDown()}}
@@ -68,13 +71,15 @@ internal object RemoteWorkspace {
                     require(file.length()<=32L*1024*1024){"Gói lỗi vượt 32 MiB"}
                 } else {val size=requireNotNull(DeviceCalibration.landscape(context));file.outputStream().use {data.export(it,size.x,size.y)}}
             }
+            if(file!=finished){check(file.renameTo(finished)){"Không hoàn tất tệp cache"};return execute(context,c,job,kind,v)}
             require(file.length() in 1..512L*1024*1024){"Tệp vượt 512 MiB"}
             val digest=MessageDigest.getInstance("SHA-256");file.inputStream().use {input->val b=ByteArray(65536);while(true){val n=input.read(b);if(n<0)break;digest.update(b,0,n)}}
             val sha=digest.digest().joinToString(""){"%02x".format(it)}
             if(kind=="CAPTURE"){val image=File(data.directory,"images/$sha.png").apply {parentFile!!.mkdirs()};if(!image.exists())file.copyTo(image)}
             val remote=c.json("POST","/device/artifacts",JSONObject().put("id",job).put("name","Loot-Finder-${file.name}").put("bytes",file.length()).put("sha",sha))
-            if(!remote.optBoolean("ready"))file.inputStream().use {input->val b=ByteArray(512*1024);var part=0;while(true){var n=0;while(n<b.size){val read=input.read(b,n,b.size-n);if(read<0)break;n+=read};if(n==0)break;c.binary("/device/artifacts/$job/${part++}",b.copyOf(n))}}
-            c.json("POST","/device/artifacts/$job/ready");file.delete()
+            val present=remote.optJSONArray("parts")?.let {p->(0 until p.length()).map {p.getInt(it)}.toSet()}?:emptySet<Int>()
+            if(!remote.optBoolean("ready"))file.inputStream().use {input->val b=ByteArray(512*1024);var part=0;while(true){var n=0;while(n<b.size){val read=input.read(b,n,b.size-n);if(read<0)break;n+=read};if(n==0)break;if(part !in present)c.binary("/device/artifacts/$job/$part",b.copyOf(n));part++}}
+            c.json("POST","/device/artifacts/$job/ready")
             return JSONObject().put("artifactId",job).put("sha256",sha).put("retentionHours",24)
         }
         synchronized(data) {
