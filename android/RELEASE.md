@@ -1,6 +1,8 @@
 # Android release
 
-Current distribution: **0.5.5**, versionCode **14**, ARM64. Screen capture requires Android 11 or newer (the package minSdk remains 28).
+Current distribution: **0.6.0**, versionCode **15**, ARM64 (prerelease for owner validation). Screen capture requires Android 11 or newer (the package minSdk remains 28).
+
+Asset: `Loot-Finder-0.6.0-Remote.apk`, 24,460,247 bytes. SHA-256: `6935691e3bf2d401aa0d919564bbdc69505fc18fc92199d3c6dd8cbd4292c92a`. See [remote expansion verification and Firebase setup](../control/REMOTE-EXPANSION.md) for completed checks and remaining device/configuration requirements.
 
 Build with Java 17+, Android SDK/NDK and the Rust Android target configured as in the project setup. Supply signing credentials through environment variables, never source control:
 
