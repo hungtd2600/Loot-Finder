@@ -22,8 +22,8 @@ internal data class SampleRegion(val imageId: String, val bounds: Rect) {
     }
 }
 
-internal class SampleImages(context: Context) {
-    private val directory = File(AppData.get(context).directory, "images")
+internal class SampleImages(private val context: Context) {
+    private val directory get() = File(AppData.get(context).directory, "images")
 
     fun save(bitmap: Bitmap): String {
         val data = ByteArrayOutputStream().use { stream ->
@@ -31,6 +31,7 @@ internal class SampleImages(context: Context) {
             stream.toByteArray()
         }
         val id = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+        synchronized(AppData.get(context)) {
         val file = AtomicFile(file(id))
         if (!file.baseFile.isFile) {
             check(directory.isDirectory || directory.mkdirs())
@@ -42,6 +43,7 @@ internal class SampleImages(context: Context) {
                 file.failWrite(stream)
                 throw error
             }
+        }
         }
         return id
     }

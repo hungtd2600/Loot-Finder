@@ -34,6 +34,7 @@ internal class RemoteTransport(endpoint:String,private val credential:String="")
     fun json(method:String,path:String,body:JSONObject?=null):JSONObject = execute(request(method,path,body))
     fun upload(path:String,image:ByteArray):JSONObject=execute(request("POST",path,binary=image))
     fun binary(path:String,bytes:ByteArray):JSONObject=execute(Request.Builder().url(requireNotNull(base.resolve(path))).header("Authorization","Bearer $credential").post(bytes.toRequestBody("application/octet-stream".toMediaType())).build())
+    fun downloadPart(path:String):ByteArray {client.newCall(request("GET",path)).execute().use {r->if(!r.isSuccessful)throw RemoteHttpError(r.code,"Không tải được phần ảnh");val bytes=r.body?.bytes()?:error("Tệp trống");require(bytes.size<=512*1024);return bytes}}
     fun events(values:JSONArray):JSONObject=execute(Request.Builder().url(base.newBuilder().encodedPath("/device/events").build())
         .header("Authorization","Bearer $credential").post(values.toString().toRequestBody("application/json".toMediaType())).build())
     private fun execute(request:Request):JSONObject {

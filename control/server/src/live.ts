@@ -5,9 +5,9 @@ export interface LivePeer {role:'admin'|'device';id:string;send:(message:unknown
 type Lease={id:string;owner:LivePeer;device:LivePeer;ready:boolean;expires:number;sequence:number;pending?:{id:string;expires:number}};
 type Frame={id:string;at:number;width:number;height:number;game:boolean};
 const identifier=z.uuid();
-const input=z.object({type:z.literal('live.input'),id:identifier,leaseId:identifier,frameId:identifier,sequence:z.number().int().positive(),kind:z.enum(['tap','swipe','double','hold','drag','pinch','insert','enter','text','recents','notifications','settings','lock','home','back','open','close']),x:z.number().min(0).max(1).optional(),y:z.number().min(0).max(1).optional(),toX:z.number().min(0).max(1).optional(),toY:z.number().min(0).max(1).optional(),duration:z.number().int().min(100).max(10000).optional(),text:z.string().max(4000).optional()}).strict().superRefine((v,c)=>{
- if(['tap','swipe','double','hold','drag','pinch'].includes(v.kind)&&(v.x===undefined||v.y===undefined))c.addIssue({code:'custom',message:'Missing point'});
- if(['swipe','drag','pinch'].includes(v.kind)&&(v.toX===undefined||v.toY===undefined||v.duration===undefined))c.addIssue({code:'custom',message:'Missing swipe endpoint'});
+const input=z.object({type:z.literal('live.input'),id:identifier,leaseId:identifier,frameId:identifier,sequence:z.number().int().positive(),kind:z.enum(['tap','swipe','double','hold','drag','pinch','spread','power','volumeUp','volumeDown','insert','enter','text','recents','notifications','settings','lock','home','back','open','close']),x:z.number().min(0).max(1).optional(),y:z.number().min(0).max(1).optional(),toX:z.number().min(0).max(1).optional(),toY:z.number().min(0).max(1).optional(),duration:z.number().int().min(100).max(10000).optional(),text:z.string().max(4000).optional()}).strict().superRefine((v,c)=>{
+ if(['tap','swipe','double','hold','drag','pinch','spread'].includes(v.kind)&&(v.x===undefined||v.y===undefined))c.addIssue({code:'custom',message:'Missing point'});
+ if(['swipe','drag','pinch','spread'].includes(v.kind)&&(v.toX===undefined||v.toY===undefined||v.duration===undefined))c.addIssue({code:'custom',message:'Missing swipe endpoint'});
 });
 
 /** Ephemeral frames and short-lived input, deliberately separate from durable farm commands. */

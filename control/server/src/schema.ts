@@ -16,4 +16,6 @@ export const schema = [
  `CREATE TABLE IF NOT EXISTS remote_artifacts (id CHAR(36) PRIMARY KEY,device_id CHAR(36) NOT NULL,name VARCHAR(100) NOT NULL,bytes BIGINT NOT NULL,sha CHAR(64) NOT NULL,ready BOOLEAN NOT NULL DEFAULT FALSE,expires_at BIGINT NOT NULL)`,
  `CREATE TABLE IF NOT EXISTS remote_parts (artifact_id CHAR(36) NOT NULL,part INT NOT NULL,sha CHAR(64) NOT NULL,bytes MEDIUMBLOB NOT NULL,PRIMARY KEY(artifact_id,part))`,
  `ALTER TABLE devices ADD COLUMN IF NOT EXISTS push_token VARCHAR(4096) NULL`,
+ `CREATE TABLE IF NOT EXISTS workspace_locks (id VARCHAR(30) PRIMARY KEY, revision BIGINT NOT NULL DEFAULT 0)`,
+ `INSERT IGNORE INTO workspace_locks(id,revision) VALUES('artifacts',0)`,
 ];

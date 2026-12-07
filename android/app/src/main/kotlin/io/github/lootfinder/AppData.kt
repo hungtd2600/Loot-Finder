@@ -28,6 +28,19 @@ internal class AppData private constructor(private val context: Context) {
     private fun activate(root:File) {val out=pointer.startWrite();try {out.write(root.name.toByteArray());pointer.finishWrite(out)} catch(e:Exception) {pointer.failWrite(out);throw e}}
     private fun persist() {val file=AtomicFile(File(directory,"data.json"));val out=file.startWrite();try {out.write(document.toString().toByteArray());file.finishWrite(out)} catch(e:Exception) {file.failWrite(out);throw e}}
     @Synchronized fun update(block:(JSONObject)->Unit) {val copy=JSONObject(document.toString());try {block(document.getJSONObject("sections"));persist()} catch(e:Exception) {document=copy;throw e}}
+    @Synchronized fun workspaceCommit(resources:Map<String,ByteArray>,block:(JSONObject)->Unit) {
+        if(resources.isEmpty()){update(block);return}
+        val previousDirectory=directory;val previousDocument=document
+        val stage=File(context.filesDir,"datasets/${UUID.randomUUID()}").apply {mkdirs()}
+        try {
+            previousDirectory.walkTopDown().filter {it.isFile&&ArchiveRules.validPath(it.relativeTo(previousDirectory).invariantSeparatorsPath)&&it.name !in listOf("data.json","manifest.json")}.forEach {source->
+                val relative=source.relativeTo(previousDirectory).invariantSeparatorsPath;val target=File(stage,relative);target.parentFile!!.mkdirs()
+                if(relative.startsWith("images/"))runCatching {android.system.Os.link(source.path,target.path)}.getOrElse {source.copyTo(target)} else source.copyTo(target)
+            }
+            resources.forEach {(name,bytes)->require(Regex("profile(-[0-9]+x[0-9]+)?\\.bin").matches(name));File(stage,"resources/$name").apply {parentFile!!.mkdirs();writeBytes(bytes)}}
+            directory=stage;document=JSONObject(previousDocument.toString());block(document.getJSONObject("sections"));persist();activate(stage)
+        } catch(e:Exception){directory=previousDirectory;document=previousDocument;stage.deleteRecursively();throw e}
+    }
     fun section(name:String)=Section(name)
     inner class Section(private val name:String) {
         private fun row()=document.getJSONObject("sections").optJSONObject(name) ?: JSONObject()
@@ -51,11 +64,19 @@ internal class AppData private constructor(private val context: Context) {
         fun apply() {commit()}
     }
     @Synchronized fun snapshotSections()=JSONObject(document.getJSONObject("sections").toString())
-    fun export(output:OutputStream,width:Int,height:Int) {
-        val snapshot=synchronized(this) {directory to document.toString().toByteArray()}
+    fun export(output:OutputStream,width:Int,height:Int,profileId:String?=null) {
+        val snapshot=synchronized(this) {
+            val copy=JSONObject(document.toString())
+            if(profileId!=null){val sections=copy.getJSONObject("sections");val profiles=sections.getJSONObject("profiles");val entries=JSONArray(profiles.getString("profiles"));val selected=(0 until entries.length()).map {entries.getJSONArray(it)}.single {it.getString(0)==profileId};profiles.put("profiles",JSONArray().put(selected).toString()).put("selected",profileId)
+                sections.optJSONObject("configs")?.let {o->o.keys().asSequence().toList().filterNot {it.endsWith(":$profileId")}.forEach {o.remove(it)}}
+                sections.optJSONObject("runs")?.let {o->o.keys().asSequence().toList().filterNot {it==profileId}.forEach {o.remove(it)}}
+            }
+            directory to copy.toString().toByteArray()
+        }
         val files=snapshot.first.walkTopDown().filter {it.isFile && ArchiveRules.validPath(it.relativeTo(snapshot.first).invariantSeparatorsPath) && it.name !in listOf("manifest.json","data.json")}.toList()
-        val rows=JSONArray();val borrowed=object:java.io.FilterOutputStream(output) {override fun close() {flush()}}
+        val rows=JSONArray();val borrowed=object:java.io.FilterOutputStream(output) {override fun write(bytes:ByteArray,offset:Int,length:Int){out.write(bytes,offset,length)};override fun close() {flush()}}
         ZipOutputStream(borrowed).use {zip->
+            zip.setLevel(0)
             fun entry(path:String,input:InputStream) {val digest=MessageDigest.getInstance("SHA-256");var count=0L;zip.putNextEntry(ZipEntry(path));input.use {source->val b=ByteArray(65536);while(true){val n=source.read(b);if(n<0)break;zip.write(b,0,n);digest.update(b,0,n);count+=n}};zip.closeEntry();rows.put(JSONObject().put("path",path).put("size",count).put("sha256",digest.digest().joinToString(""){"%02x".format(it)}))}
             entry("data.json",snapshot.second.inputStream());files.forEach {entry(it.relativeTo(snapshot.first).invariantSeparatorsPath,it.inputStream())}
             zip.putNextEntry(ZipEntry("manifest.json"));zip.write(JSONObject().put("format","loot-finder").put("version",1).put("width",width).put("height",height).put("files",rows).toString().toByteArray());zip.closeEntry()

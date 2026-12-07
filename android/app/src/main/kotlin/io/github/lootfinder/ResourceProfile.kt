@@ -28,7 +28,7 @@ internal data class ResourceProfile(
         listOf(it.left, it.top, it.width(), it.height())
     }.toIntArray()
 
-    fun write(context: Context) {
+    fun write(context: Context) = synchronized(AppData.get(context)) {
         val file = location(context, width, height)
         file.baseFile.parentFile!!.mkdirs()
         val stream = file.startWrite()

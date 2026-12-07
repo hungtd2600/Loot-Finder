@@ -13,7 +13,11 @@ internal object RemoteWorkspace {
     private val worker=Executors.newSingleThreadExecutor()
     private val busy=AtomicBoolean(false)
     private fun hash(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it)}
-    private fun revision(context:Context)=hash(AppData.get(context).snapshotSections().toString().toByteArray())
+    private fun revision(context:Context):String = synchronized(AppData.get(context)) {
+        val data=AppData.get(context);val digest=MessageDigest.getInstance("SHA-256");digest.update(data.snapshotSections().toString().toByteArray())
+        File(data.directory,"resources").listFiles()?.filter {it.isFile&&it.extension=="bin"}?.sortedBy {it.name}?.forEach {file->digest.update(file.name.toByteArray());file.inputStream().use {input->val b=ByteArray(65536);while(true){val n=input.read(b);if(n<0)break;digest.update(b,0,n)}}}
+        digest.digest().joinToString(""){"%02x".format(it)}
+    }
     fun poll(context:Context,client:()->RemoteTransport) {
         if(!busy.compareAndSet(false,true))return
         worker.execute {try {client().use {c->
@@ -35,10 +39,46 @@ internal object RemoteWorkspace {
         val id=java.util.UUID.randomUUID().toString();val root=File(context.filesDir,"workspace/errors/$id").apply {mkdirs()}
         val manifest=JSONObject().put("id",id).put("at",System.currentTimeMillis()).put("sessionId",session).put("phase",phase).put("reason",reason).put("effectiveConfig",effective)
         File(root,"failure.json").writeText(manifest.toString())
-        worker.execute {runCatching {frame.copyTo(File(root,"frame.png"));File(context.filesDir,"diagnostics/script/session.log").takeIf {it.exists()}?.copyTo(File(root,"session.log"));root.parentFile!!.listFiles()?.sortedByDescending {it.lastModified()}?.drop(40)?.forEach {it.deleteRecursively()}}}
+        runCatching {android.system.Os.link(frame.path,File(root,"frame.png").path)}.onFailure {runCatching {frame.copyTo(File(root,"frame.png"))}}
+        runCatching {java.io.RandomAccessFile(File(context.filesDir,"diagnostics/script/session.log"),"r").use {source->val count=minOf(source.length(),98304L).toInt();source.seek(source.length()-count);val bytes=ByteArray(count);source.readFully(bytes);File(root,"session.log").writeBytes(bytes)}}
+        worker.execute {root.parentFile!!.listFiles()?.sortedByDescending {it.lastModified()}?.drop(40)?.forEach {it.deleteRecursively()}}
     }
     private fun execute(context:Context,c:RemoteTransport,job:String,kind:String,v:JSONObject):JSONObject {
         val data=AppData.get(context);val profiles=BattleProfiles(context)
+        if(kind=="THUMBS") {
+            val id=v.getString("profileId");require(profiles.entries.any {it.first==id});val result=JSONObject();val rows=data.section("configs").all.filterKeys {it.endsWith(":$id")}
+            rows.values.forEach {value->val units=JSONObject(value.toString()).getJSONArray("units");repeat(units.length().coerceAtMost(60)){i->val u=units.getJSONObject(i);val key=u.optString("sampleId",u.getString("name"));if(!result.has(key))runCatching {
+                val imageId=u.optString("image");require(SampleImages.validId(imageId));val decoder=android.graphics.BitmapRegionDecoder.newInstance(File(data.directory,"images/$imageId.png").path,false)
+                try {val source=u.getJSONArray("source");val x=source.getInt(0);val y=source.getInt(1);val bounds=android.graphics.Rect((x-55).coerceAtLeast(0),(y-70).coerceAtLeast(0),(x+55).coerceAtMost(decoder.width),(y+70).coerceAtMost(decoder.height));require(!bounds.isEmpty)
+                    val crop=decoder.decodeRegion(bounds,android.graphics.BitmapFactory.Options());val small=android.graphics.Bitmap.createScaledBitmap(crop,64,80,true)
+                    try {val bytes=java.io.ByteArrayOutputStream().use {out->small.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);out.toByteArray()};result.put(key,android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP))}finally{if(small!==crop)small.recycle();crop.recycle()}
+                }finally{decoder.recycle()}
+            }}}
+            return JSONObject().put("thumbnails",result)
+        }
+        if(kind=="IMPORT_IMAGE") {
+            val artifact=v.getString("artifactId");require(runCatching {java.util.UUID.fromString(artifact)}.isSuccess)
+            val info=c.json("GET","/device/artifacts/$artifact");val length=info.getLong("bytes");require(length in 1..32L*1024*1024){"Ảnh vượt 32 MiB"}
+            val file=File(context.cacheDir,"$job-import.part");val digest=MessageDigest.getInstance("SHA-256")
+            try {file.outputStream().use {out->for(part in 0 until ((length+524287)/524288).toInt()){val b=c.downloadPart("/device/artifacts/$artifact/$part");out.write(b);digest.update(b)}}
+                require(file.length()==length&&digest.digest().joinToString(""){"%02x".format(it)}==info.getString("sha")){"Checksum ảnh sai"}
+                val bounds=android.graphics.BitmapFactory.Options().apply {inJustDecodeBounds=true};android.graphics.BitmapFactory.decodeFile(file.path,bounds);require(bounds.outWidth>0&&bounds.outHeight>0&&bounds.outWidth.toLong()*bounds.outHeight<=24000000){"Kích thước ảnh không hỗ trợ"}
+                val image=requireNotNull(android.graphics.BitmapFactory.decodeFile(file.path));val imageId=try{SampleImages(context).save(image)}finally{image.recycle()}
+                return execute(context,c,job,"IMAGE",JSONObject().put("imageId",imageId))
+            }finally{file.delete()}
+        }
+        if(kind=="TRAIN_RESOURCES"||kind=="CHECK_RESOURCES") {
+            val imageId=v.getString("imageId");require(SampleImages.validId(imageId));val image=requireNotNull(android.graphics.BitmapFactory.decodeFile(File(data.directory,"images/$imageId.png").path))
+            try {val buffer=java.nio.ByteBuffer.allocateDirect(image.byteCount);image.copyPixelsToBuffer(buffer);buffer.rewind()
+                if(kind=="CHECK_RESOURCES"){val p=ResourceWorkspace.parse(v.getJSONObject("resource"));require(p.width==image.width&&p.height==image.height);val native=Native.readLoot(buffer,image.width,image.height,image.rowBytes,p.nativeBounds(),p.digits)?.toList()?:List(3){-1};val values=FullLootReader().use {it.supplement(image,p,native)};return JSONObject().put("values",JSONArray(values))}
+                val o=v.getJSONObject("resource");val areas=ResourceWorkspace.areas(o,image.width,image.height);val answers=v.getJSONArray("answers");require(answers.length()==3);val text=List(3){answers.getString(it).replace(Regex("[ .,]"),"").also {t->require(t.matches(Regex("[0-9]{0,9}")))}}
+                var learned=byteArrayOf();for(i in 0..2)if(text[i].isNotEmpty())learned+=requireNotNull(Native.train(buffer,image.width,image.height,image.rowBytes,areas[i].toNativeBounds(),text[i].toByteArray())){"Không tách được số ở vùng ${i+1}"}
+                val old=runCatching {ResourceWorkspace.parse(o)}.getOrNull();val combined=(old?.digits?:byteArrayOf())+learned
+                val records=(combined.indices step Native.DIGIT_RECORD).map {combined.copyOfRange(it,it+Native.DIGIT_RECORD)}.groupBy {it[0]}.values.flatMap {it.takeLast(8)}.fold(byteArrayOf()){a,b->a+b}
+                val button=requireNotNull(Native.buttonModel(buffer,image.width,image.height,image.rowBytes,areas[3].toNativeBounds()))
+                return JSONObject().put("resource",ResourceWorkspace.json(ResourceProfile(image.width,image.height,areas,button,records,ResourceSample(imageId,areas,text,learned),old?.extraSamples.orEmpty(),old?.legacyDigits?:byteArrayOf())))
+            }finally{image.recycle()}
+        }
         if(kind=="BUILD_BUTTON"||kind=="CHECK_BUTTON") {
             val imageId=v.getString("imageId");require(SampleImages.validId(imageId))
             val bitmap=requireNotNull(android.graphics.BitmapFactory.decodeFile(File(data.directory,"images/$imageId.png").path))
@@ -54,7 +94,7 @@ internal object RemoteWorkspace {
             android.os.Handler(android.os.Looper.getMainLooper()).post {WakeActivity.ensure(context,{RemoteHub.updateFence()==fence}) {e->error=e;latch.countDown()}}
             check(latch.await(15,java.util.concurrent.TimeUnit.SECONDS)){"Hết giờ bật màn hình"};check(error==null){error!!};return JSONObject().put("screen",WakeActivity.screenState(context))
         }
-        if(kind=="READ")return JSONObject().put("revision",revision(context)).put("sections",data.snapshotSections()).put("pending",File(context.filesDir,"workspace/pending.json").exists()).put("errors",JSONArray(File(context.filesDir,"workspace/errors").listFiles()?.sortedByDescending {it.lastModified()}?.mapNotNull {runCatching {JSONObject(File(it,"failure.json").readText()).let {v->JSONObject().put("id",v.getString("id")).put("at",v.getLong("at")).put("reason",v.getString("reason"))}}.getOrNull()}?:emptyList<JSONObject>()))
+        if(kind=="READ")return JSONObject().put("revision",revision(context)).put("sections",data.snapshotSections()).put("pending",File(context.filesDir,"workspace/pending.json").exists()).put("resource",ResourceProfile.read(context)?.let(ResourceWorkspace::json)).put("images",JSONArray(File(data.directory,"images").listFiles()?.filter {it.isFile&&SampleImages.validId(it.nameWithoutExtension)}?.sortedByDescending {it.lastModified()}?.take(100)?.map {file->JSONObject().put("id",file.nameWithoutExtension).put("at",file.lastModified()).put("bytes",file.length())}?:emptyList<JSONObject>())).put("errors",JSONArray(File(context.filesDir,"workspace/errors").listFiles()?.sortedByDescending {it.lastModified()}?.mapNotNull {runCatching {JSONObject(File(it,"failure.json").readText()).let {v->JSONObject().put("id",v.getString("id")).put("at",v.getLong("at")).put("reason",v.getString("reason"))}}.getOrNull()}?:emptyList<JSONObject>()))
         if(kind=="EXPORT"||kind=="CAPTURE"||kind=="IMAGE") {
             val finished=File(context.cacheDir,"$job."+if(kind in listOf("CAPTURE","IMAGE"))"png" else "zip")
             val file=if(finished.exists())finished else File(context.cacheDir,finished.name+".part")
@@ -69,13 +109,13 @@ internal object RemoteWorkspace {
                     val error=File(context.filesDir,"workspace/errors/$errorId");check(error.isDirectory){"Dữ liệu lỗi đã hết hạn"}
                     java.util.zip.ZipOutputStream(file.outputStream()).use {zip->error.listFiles()?.filter {it.isFile}?.forEach {source->zip.putNextEntry(java.util.zip.ZipEntry(source.name));source.inputStream().use {it.copyTo(zip)};zip.closeEntry()}}
                     require(file.length()<=32L*1024*1024){"Gói lỗi vượt 32 MiB"}
-                } else {val size=requireNotNull(DeviceCalibration.landscape(context));file.outputStream().use {data.export(it,size.x,size.y)}}
+                } else {val size=requireNotNull(DeviceCalibration.landscape(context));file.outputStream().use {data.export(it,size.x,size.y,v.optString("profileId").takeIf {it.isNotBlank()})}}
             }
             if(file!=finished){check(file.renameTo(finished)){"Không hoàn tất tệp cache"};return execute(context,c,job,kind,v)}
             require(file.length() in 1..512L*1024*1024){"Tệp vượt 512 MiB"}
             val digest=MessageDigest.getInstance("SHA-256");file.inputStream().use {input->val b=ByteArray(65536);while(true){val n=input.read(b);if(n<0)break;digest.update(b,0,n)}}
             val sha=digest.digest().joinToString(""){"%02x".format(it)}
-            if(kind=="CAPTURE"){val image=File(data.directory,"images/$sha.png").apply {parentFile!!.mkdirs()};if(!image.exists())file.copyTo(image)}
+            if(kind=="CAPTURE"){val image=File(data.directory,"images/$sha.png").apply {parentFile!!.mkdirs()};synchronized(data){val current=File(data.directory,"images/$sha.png").apply {parentFile!!.mkdirs()};if(!current.exists()){val a=android.util.AtomicFile(current);val out=a.startWrite();try{file.inputStream().use {it.copyTo(out)};a.finishWrite(out)}catch(e:Exception){a.failWrite(out);throw e}}}}
             val remote=c.json("POST","/device/artifacts",JSONObject().put("id",job).put("name","Loot-Finder-${file.name}").put("bytes",file.length()).put("sha",sha))
             val present=remote.optJSONArray("parts")?.let {p->(0 until p.length()).map {p.getInt(it)}.toSet()}?:emptySet<Int>()
             if(!remote.optBoolean("ready"))file.inputStream().use {input->val b=ByteArray(512*1024);var part=0;while(true){var n=0;while(n<b.size){val read=input.read(b,n,b.size-n);if(read<0)break;n+=read};if(n==0)break;if(part !in present)c.binary("/device/artifacts/$job/$part",b.copyOf(n));part++}}
@@ -98,9 +138,11 @@ internal object RemoteWorkspace {
             } else if(kind=="CREATE"||kind=="CLONE") {
                 val name=v.getString("name").trim();require(name.isNotEmpty()&&name.length<=100&&profiles.entries.none {it.second==name}){"Tên trống hoặc trùng"}
                 val next=job
-                data.update {s->require(v.getString("baseRevision")==revision(context)){"Cấu hình đã đổi"};val row=s.getJSONObject("profiles");row.put("profiles",JSONArray((profiles.entries+(next to name)).map {JSONArray(listOf(it.first,it.second))}).toString());if(kind=="CLONE"){s.optJSONObject("configs")?.let {o->o.keys().asSequence().toList().filter {it.endsWith(":$id")}.forEach {o.put(it.removeSuffix(id)+next,o.get(it))}};s.optJSONObject("runs")?.let {o->o.opt(id)?.let {o.put(next,it)}}}}
+                data.update {s->require(v.getString("baseRevision")==revision(context)){"Cấu hình đã đổi"};val row=s.getJSONObject("profiles");row.put("profiles",JSONArray((profiles.entries+(next to name)).map {JSONArray(listOf(it.first,it.second))}).toString());s.optJSONObject("configs")?.let {o->o.keys().asSequence().toList().filter {it.endsWith(":$id")}.forEach {key->val cfg=JSONObject(o.getString(key));if(kind=="CREATE")cfg.put("units",JSONArray());o.put(key.removeSuffix(id)+next,cfg.toString())}};s.optJSONObject("runs")?.let {o->o.opt(id)?.let {o.put(next,it)}}}
             } else if(kind=="SAVE") {
                 v.optJSONObject("run")?.let {run->val limits=run.getJSONArray("limits");require(limits.length()==3);repeat(3){i->val n=limits.getInt(i);require(n>=0&&n%(if(i==2)1000 else 100000)==0)};require(run.getInt("count") in 0..1000000)}
+                v.optJSONObject("resource")?.let {resource->val p=ResourceWorkspace.parse(resource);val size=requireNotNull(DeviceCalibration.landscape(context));require(p.width==size.x&&p.height==size.y)}
+                v.optJSONObject("deviceSections")?.let {globals->globals.keys().forEach {key->require(key in listOf("speed","popups","samples","readiness")||key.startsWith("calibration:")||key.startsWith("verification:")){"Phạm vi thiết bị không hợp lệ"};require(globals.get(key) is JSONObject)}}
                 val configs=v.getJSONObject("configs");configs.keys().forEach {key->require(key.endsWith(":$id"));val o=JSONObject(configs.getString(key));require(o.getInt("version") in 1..2);o.getJSONArray("anchors").let {a->repeat(a.length()){ScriptAnchor.read(a.getJSONObject(it))}};o.getJSONArray("units").let {a->repeat(a.length()){ScriptUnit.read(a.getJSONObject(it))}}}
                 val pending=File(context.filesDir,"workspace/pending.json").apply {parentFile!!.mkdirs()}
                 android.util.AtomicFile(pending).let {a->val out=a.startWrite();try{out.write(v.toString().toByteArray());a.finishWrite(out)}catch(e:Exception){a.failWrite(out);throw e}}
@@ -112,9 +154,12 @@ internal object RemoteWorkspace {
     fun applyPending(context:Context):String? = synchronized(AppData.get(context)) {
         val f=File(context.filesDir,"workspace/pending.json");if(!f.exists())return null
         val v=JSONObject(f.readText());if(v.getString("baseRevision")!=revision(context)){f.delete();error("Bản chờ đã xung đột; cần tải lại")}
-        try {AppData.get(context).update {s->check(v.getString("baseRevision")==revision(context));val cfg=s.optJSONObject("configs")?:JSONObject().also {s.put("configs",it)};v.getJSONObject("configs").let {o->o.keys().forEach {cfg.put(it,o.get(it))}};v.optJSONObject("run")?.let {s.getJSONObject("runs").put(v.getString("profileId"),it.toString())}
+        val resource=v.optJSONObject("resource")?.let(ResourceWorkspace::parse)
+        val files=if(resource==null)emptyMap()else mapOf("profile-${resource.width}x${resource.height}.bin" to ResourceWorkspace.bytes(resource))
+        try {AppData.get(context).workspaceCommit(files) {s->val cfg=s.optJSONObject("configs")?:JSONObject().also {s.put("configs",it)};v.getJSONObject("configs").let {o->o.keys().forEach {cfg.put(it,o.get(it))}};v.optJSONObject("run")?.let {s.getJSONObject("runs").put(v.getString("profileId"),it.toString())}
+            v.optJSONObject("deviceSections")?.let {o->o.keys().forEach {s.put(it,o.getJSONObject(it))}}
             val current=context.getSharedPreferences("script_session",0).getString("profile",null)
-            if(ScriptRunner.current!=null&&current==v.getString("profileId")){val missing=ScriptConfig(context,requireNotNull(current)).missing();require(missing.isEmpty()){missing.joinToString()}}
+            if(ScriptRunner.current!=null&&current!=null){val missing=ScriptConfig(context,requireNotNull(current)).missing();require(missing.isEmpty()){missing.joinToString()}}
         }}catch(e:Exception){f.delete();RemoteHub.event("WORKSPACE",null,"Từ chối cấu hình chờ: ${e.message}");throw e}
         f.delete();return v.getString("profileId")
     }

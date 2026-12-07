@@ -92,7 +92,7 @@ internal object RemoteManual {
         GestureService.snapshot {bitmap,error ->
             if(bitmap==null){captureBusy=false;send("live.error"){put("message",error?:"Không chụp được màn hình")};return@snapshot}
             val id=UUID.randomUUID().toString();val at=now();val game=GestureService.inGame;val w=bitmap.width;val h=bitmap.height
-            val focus=GestureService.focusToken
+            val focus=if(active())GestureService.focusToken else null
             val inspect=game && active()
             val captureLease=lease
             images.execute {
@@ -134,7 +134,7 @@ internal object RemoteManual {
                 RemoteHub.noteManualBattle()
                 GestureService.closeGame({valid(l)&&l.busy&&now()<closeDeadline&&WakeActivity.screenState(context)=="AWAKE"},done)
             }
-            "tap","swipe","double","hold","drag","pinch"->{
+            "tap","swipe","double","hold","drag","pinch","spread"->{
                 val x=coordinate("x",width);val y=coordinate("y",height)
                 if(x==null||y==null){l.busy=false;ack(false,"Điểm không hợp lệ");return}
                 // A touch in preview may start the attack before another frame arrives.
@@ -142,7 +142,7 @@ internal object RemoteManual {
                 if(kind=="tap")GestureService.tap(x,y,allowed,done)
                 else if(kind=="double"||kind=="hold")GestureService.manualGesture(kind,x,y,x,y,v.optInt("duration",650).coerceIn(100,10000),allowed,done)
                 else {val tx=coordinate("toX",width);val ty=coordinate("toY",height);val duration=v.optInt("duration")
-                    if(tx==null||ty==null||duration !in 100..10000||(kind=="pinch"&&((2*x-tx<0 || 2*x-tx>=width) || (2*y-ty<0 || 2*y-ty>=height)))){l.busy=false;ack(false,"Vuốt không hợp lệ");return}
+                    if(tx==null||ty==null||duration !in 100..10000||(kind in listOf("pinch","spread")&&((2*x-tx<0 || 2*x-tx>=width) || (2*y-ty<0 || 2*y-ty>=height)))){l.busy=false;ack(false,"Vuốt không hợp lệ");return}
                     if(kind=="swipe")GestureService.swipe(x,y,tx,ty,duration.coerceAtMost(5000),allowed,done)
                     else GestureService.manualGesture(kind,x,y,tx,ty,duration,allowed,done)}
             }
@@ -151,8 +151,11 @@ internal object RemoteManual {
             "notifications"->GestureService.systemAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS,allowed,done)
             "settings"->GestureService.systemAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS,allowed,done)
             "lock"->GestureService.systemAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN,allowed,done)
+            "power"->GestureService.systemAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_POWER_DIALOG,allowed,done)
+            "volumeUp"->GestureService.volume(android.media.AudioManager.ADJUST_RAISE,allowed,done)
+            "volumeDown"->GestureService.volume(android.media.AudioManager.ADJUST_LOWER,allowed,done)
             "home"->GestureService.manualHome(allowed,done)
-            "back"->GestureService.back(allowed,done)
+            "back"->GestureService.manualBack(allowed,done)
             "open"->{val intent=context.packageManager.getLaunchIntentForPackage(GestureService.GAME)
                 val ok=allowed()&&intent!=null&&runCatching {context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}.isSuccess;done(ok)}
             else->{l.busy=false;ack(false,"Không hỗ trợ thao tác")}

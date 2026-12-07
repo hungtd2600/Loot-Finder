@@ -12,6 +12,7 @@ const headers=(token:string)=>({authorization:'Bearer '+token});
 try{
  await db.execute('INSERT INTO admin_sessions(digest,expires_at,admin_id) VALUES(?,?,?)',[hash(admin),Date.now()+60000,'owner']);
  await db.execute('INSERT INTO devices(id,name,model,token_hash,created_at) VALUES(?,?,?,?,?)',[id,'QA temporary workspace','test-only',hash(device),Date.now()]);
+ await db.execute('UPDATE devices SET telemetry=? WHERE id=?',[JSON.stringify({capabilities:['workspace-v1']}),id]);
  assert.equal((await app.inject({url:'/device/workspace',headers:headers(admin)})).statusCode,401);
  const request={id:job,kind:'READ',payload:{}};
  assert.equal((await app.inject({method:'POST',url:`/admin/devices/${id}/workspace`,headers:headers(admin),payload:request})).statusCode,200);
@@ -26,6 +27,10 @@ try{
  const status=(await app.inject({method:'POST',url:'/device/artifacts',headers:headers(device),payload:{id:artifact,name:'fixture.zip',bytes:data.length,sha}})).json();assert.deepEqual(status.parts,[0]);
  assert.equal((await app.inject({method:'POST',url:`/device/artifacts/${artifact}/ready`,headers:headers(device),payload:{}})).statusCode,200);
  const [saved]=await rows<{expires_at:number}>(db,'SELECT expires_at FROM remote_artifacts WHERE id=?',[artifact]);assert.ok(Number(saved!.expires_at)>Date.now()+86300000);
+ assert.equal((await app.inject({method:'POST',url:`/admin/devices/${id}/artifacts`,headers:headers(device),payload:{id:artifact,name:'fixture.zip',bytes:data.length,sha}})).statusCode,401);
+ assert.equal((await app.inject({method:'POST',url:`/admin/devices/${id}/artifacts`,headers:headers(admin),payload:{id:artifact,name:'fixture.zip',bytes:data.length,sha}})).statusCode,200);
+ assert.equal((await app.inject({url:`/device/artifacts/${artifact}`,headers:headers(device)})).json().sha,sha);
+ assert.deepEqual((await app.inject({url:`/device/artifacts/${artifact}/0`,headers:headers(device)})).rawPayload,data);
  const ticket=(await app.inject({url:`/admin/devices/${id}/artifacts/${artifact}/ticket`,headers:headers(admin)})).json();
  assert.deepEqual((await app.inject(ticket.path)).rawPayload,data);
  assert.equal((await app.inject(ticket.path)).statusCode,401);

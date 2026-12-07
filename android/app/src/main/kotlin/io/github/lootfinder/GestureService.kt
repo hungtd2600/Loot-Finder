@@ -233,7 +233,9 @@ class GestureService : AccessibilityService() {
             val path=Path().apply {moveTo(x,y);lineTo(toX,toY)}
             dispatch(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,duration.toLong())).build(),valid,done)
         }
-        fun back(valid:()->Boolean,done:(Boolean)->Unit) {main.post {done(valid()&&active?.performGlobalAction(GLOBAL_ACTION_BACK)==true)}}
+        fun back(valid:()->Boolean,done:(Boolean)->Unit) {main.post {done(valid()&&inGame&&active?.performGlobalAction(GLOBAL_ACTION_BACK)==true)}}
+        fun manualBack(valid:()->Boolean,done:(Boolean)->Unit) {main.post {done(valid()&&active?.performGlobalAction(GLOBAL_ACTION_BACK)==true)}}
+        fun volume(direction:Int,valid:()->Boolean,done:(Boolean)->Unit) {main.post {val service=active;if(!valid()||service==null){done(false)}else {service.getSystemService(android.media.AudioManager::class.java).adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC,direction,android.media.AudioManager.FLAG_SHOW_UI);done(true)}}}
         fun manualHome(valid:()->Boolean,done:(Boolean)->Unit) {main.post {done(valid()&&active?.performGlobalAction(GLOBAL_ACTION_HOME)==true)}}
         fun manualGesture(kind:String,x:Float,y:Float,tx:Float,ty:Float,duration:Int,valid:()->Boolean,done:(Boolean)->Unit) {
             val builder=GestureDescription.Builder()
@@ -241,23 +243,24 @@ class GestureService : AccessibilityService() {
                 "double" -> { val path=Path().apply {moveTo(x,y)};builder.addStroke(GestureDescription.StrokeDescription(path,0,45));builder.addStroke(GestureDescription.StrokeDescription(path,150,45)) }
                 "hold" -> builder.addStroke(GestureDescription.StrokeDescription(Path().apply {moveTo(x,y)},0,duration.toLong()))
                 "drag" -> {holdAndDrag(x,y,tx,ty,duration.coerceAtLeast(350),valid,done);return}
-                "pinch" -> {
-                    val dx=tx-x;val dy=ty-y
-                    builder.addStroke(GestureDescription.StrokeDescription(Path().apply {moveTo(x-dx,y-dy);lineTo(x-dx*.25f,y-dy*.25f)},0,duration.toLong()))
-                    builder.addStroke(GestureDescription.StrokeDescription(Path().apply {moveTo(x+dx,y+dy);lineTo(x+dx*.25f,y+dy*.25f)},0,duration.toLong()))
+                "pinch","spread" -> {
+                    val dx=tx-x;val dy=ty-y;val start=if(kind=="spread").25f else 1f;val end=if(kind=="spread")1f else .25f
+                    builder.addStroke(GestureDescription.StrokeDescription(Path().apply {moveTo(x-dx*start,y-dy*start);lineTo(x-dx*end,y-dy*end)},0,duration.toLong()))
+                    builder.addStroke(GestureDescription.StrokeDescription(Path().apply {moveTo(x+dx*start,y+dy*start);lineTo(x+dx*end,y+dy*end)},0,duration.toLong()))
                 }
             }
             dispatch(builder.build(),valid,done)
         }
         fun systemAction(action:Int,valid:()->Boolean,done:(Boolean)->Unit) {main.post {done(valid()&&active?.performGlobalAction(action)==true)}}
         fun displayMatches(width:Int,height:Int):Boolean {val service=active?:return false;val size=android.graphics.Point();service.getSystemService(android.view.WindowManager::class.java).defaultDisplay.getRealSize(size);return size.x==width&&size.y==height}
-        val focusToken:String? get()=active?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)?.let {"${it.windowId}:${it.hashCode()}:${it.viewIdResourceName}"}
+        val focusToken:String? get()=active?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)?.let {"${it.windowId}:${it.hashCode()}:${it.viewIdResourceName}:${it.textSelectionStart}:${it.textSelectionEnd}"}
         fun text(value:String,insert:Boolean,enter:Boolean,expected:String?,valid:()->Boolean,done:(Boolean)->Unit) {main.post {
             val node=active?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
             if(!valid()||expected==null||expected!=focusToken||node?.isEditable!=true){android.util.Log.i("LootRemote","Text rejected editable=${node?.isEditable} focused=${focusToken!=null} same=${expected==focusToken}");done(false);return@post}
             if(enter){done(android.os.Build.VERSION.SDK_INT>=30&&node.performAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id));return@post}
             val old=node.text?.toString()?:"";val start=node.textSelectionStart;val end=node.textSelectionEnd
             if(insert&&(start !in 0..old.length||end !in start..old.length)){done(false);return@post}
+            if(insert&&android.os.Build.VERSION.SDK_INT>=33){val connection=active?.inputMethod?.currentInputConnection;if(connection!=null){connection.commitText(value,1,null);done(true);return@post}}
             val text=if(insert)old.substring(0,start)+value+old.substring(end)else value
             done(node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT,android.os.Bundle().apply {putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text)}))
         }}
