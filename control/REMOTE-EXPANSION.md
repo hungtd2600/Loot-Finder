@@ -6,7 +6,11 @@ Workspace jobs are durable in TiDB and acknowledged by APK. Read, create, clone,
 
 Artifact upload uses 512 KiB binary parts, idempotent part writes, SHA-256 and READY finalization. Missing chunks resume after transient errors without blocking heartbeat/control. READY files expire after 24h server time; unfinished uploads expire after 1h. Download uses a scoped one-use ticket and streams directly from Render, not through Vercel. Downloads are bounded to 15 minutes; expired chunks are physically removed one hour later. Initial limits: 32 MiB diagnostic ZIP, 512 MiB dataset, 1 GiB temporary reservation quota. Export supports the whole device dataset or one profile with its shared library/assets. Error ZIPs contain the selected failure's effective config, pinned frame and 96 KiB log tail captured at failure time; local history is bounded to 40 failures.
 
-## Firebase configuration still required
+## Firebase configuration
+
+Production Firebase setup was completed on 2026-12-08 for APK 0.6.1/code 16. The Android client configuration is bundled in the signed APK; the service-account key is stored only in the Render API environment and an ignored private local backup. Firebase HTTP v1 OAuth and validate-only send checks passed. The tablet registered its token, and an API-triggered reconnect created the APK's FCM notification while the screen was off. A second test forced deep idle (IDLE), received a fresh FCM notification and completed WAKE; battery/idle simulation was restored afterward. These short tests used USB and do not establish natural unplugged sleep or battery performance.
+
+For another Firebase project or a clean build, supply the following configuration:
 
 1. Register Android app io.github.lootfinder in your Firebase project.
 2. Copy android/app/src/main/assets/fcm-config.example.json to fcm-config.json and fill public Android client configuration. This file is ignored by Git. Rebuild APK after providing it.
@@ -24,4 +28,4 @@ Final APK checks also passed after Samsung Close all: the keep-alive service rem
 
 ## Remaining verification
 
-Real FCM delivery requires the project configuration above. Natural unplugged battery/Doze tests, S21+ checks and a multi-battle manual-takeover regression remain unverified. Authenticated browser visual QA and a full new-device sample collection run remain to be checked by the owner. The source gallery currently lists the most recent 100 images. Text input requires a compatible accessible editor or Android input connection. Detailed battery/performance baselines and p50/p95 across both devices are pending actual runs. A connected USB wake test does not demonstrate FCM or deep Doze delivery; build/test success does not prove those cases.
+Natural unplugged battery/Doze tests, S21+ checks and a multi-battle manual-takeover regression remain unverified. Authenticated browser visual QA and a full new-device sample collection run remain to be checked by the owner. The source gallery currently lists the most recent 100 images. Text input requires a compatible accessible editor or Android input connection. Detailed battery/performance baselines and p50/p95 across both devices are pending actual runs. The FCM notification checks establish receipt on the tablet, including forced deep idle; they do not prove long-duration natural sleep reliability on every device.
