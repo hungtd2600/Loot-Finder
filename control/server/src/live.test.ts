@@ -14,6 +14,32 @@ test('watching and receiving frames never acquires control or pauses farmer',()=
  const f=fixture(),id=f.frame();assert.equal(f.a.messages.at(-1).frameId,id);assert.equal(f.d.messages.some(m=>m.type==='live.acquire'),false);
 });
 
+test('slow screenshot survives periodic refresh instead of being superseded every two seconds',()=>{
+ const f=fixture();f.relay.message(f.a.p,{type:'live.capture'});const requestId=f.d.messages.at(-1).requestId,count=f.d.messages.length;
+ f.advance(2000);f.relay.message(f.a.p,{type:'live.capture'});f.advance(2000);f.relay.message(f.a.p,{type:'live.capture'});
+ assert.equal(f.d.messages.length,count);const frameId=randomUUID();
+ f.relay.message(f.d.p,{type:'live.frame',requestId,frameId,width:2304,height:1440,game:false,jpeg:'/9gAAP/Z'});
+ assert.equal(f.a.messages.at(-1).frameId,frameId);
+});
+
+test('failed screenshot permits retry and an expired screenshot cannot replace the current request',()=>{
+ const f=fixture();f.relay.message(f.a.p,{type:'live.capture'});const old=f.d.messages.at(-1).requestId;
+ f.relay.message(f.d.p,{type:'live.error',message:'Display is asleep'});f.advance(2000);f.relay.message(f.a.p,{type:'live.capture'});
+ assert.notEqual(f.d.messages.at(-1).requestId,old);const next=f.d.messages.at(-1).requestId;
+ f.advance(10001);f.relay.message(f.a.p,{type:'live.capture'});assert.notEqual(f.d.messages.at(-1).requestId,next);
+ const count=f.a.messages.length;f.relay.message(f.d.p,{type:'live.frame',requestId:next,frameId:randomUUID(),width:2304,height:1440,game:false,jpeg:'/9gAAP/Z'});assert.equal(f.a.messages.length,count);
+});
+
+test('offline viewer learns when device reconnects without inheriting a manual lease',()=>{
+ const messages:any[]=[],relay=new LiveRelay();const admin:LivePeer={role:'admin',id:'owner',send:m=>messages.push(m)};
+ relay.watch(admin,'sleeping');assert.equal(messages.at(-1).connected,false);
+ const sent:any[]=[],device:LivePeer={role:'device',id:'sleeping',send:m=>sent.push(m)};relay.attach(device);
+ assert.deepEqual(messages.at(-1),{type:'live.available',connected:true});assert.equal(sent.length,0);
+ relay.message(admin,{type:'live.capture'});assert.equal(sent.at(-1).type,'live.capture');
+ relay.detach(device);assert.ok(messages.some(m=>m.type==='live.available'&&m.connected===false));
+ assert.equal(sent.some(m=>m.type==='live.acquire'),false);
+});
+
 test('auto-refresh preserves a recent frame while the user finishes a pointer gesture',()=>{
  const f=fixture(),frameId=f.frame(),leaseId=f.acquire();f.relay.message(f.d.p,{type:'live.ready',leaseId,ok:true});
  f.advance(2000);f.frame();

@@ -12,7 +12,13 @@ const headers=(token:string)=>({authorization:'Bearer '+token});
 try{
  await db.execute('INSERT INTO admin_sessions(digest,expires_at,admin_id) VALUES(?,?,?)',[hash(admin),Date.now()+60000,'owner']);
  await db.execute('INSERT INTO devices(id,name,model,token_hash,created_at) VALUES(?,?,?,?,?)',[id,'QA temporary workspace','test-only',hash(device),Date.now()]);
- await db.execute('UPDATE devices SET telemetry=? WHERE id=?',[JSON.stringify({capabilities:['workspace-v1']}),id]);
+ await db.execute('UPDATE devices SET telemetry=? WHERE id=?',[JSON.stringify({capabilities:['workspace-v1','wake','live']}),id]);
+ const wakeId=randomUUID(),wakeUrl=`/admin/devices/${id}/live/connect`;
+ assert.equal((await app.inject({method:'POST',url:wakeUrl,headers:headers(device),payload:{id:wakeId}})).statusCode,401);
+ const wake=(await app.inject({method:'POST',url:wakeUrl,headers:headers(admin),payload:{id:wakeId}})).json();assert.equal(wake.jobId,wakeId);assert.ok(wake.expiresAt>Date.now()+110000&&wake.expiresAt<=Date.now()+120000);
+ const dedup=(await app.inject({method:'POST',url:wakeUrl,headers:headers(admin),payload:{id:randomUUID()}})).json();assert.equal(dedup.jobId,wakeId);
+ const wakeJob=(await app.inject({url:'/device/workspace',headers:headers(device)})).json().jobs[0];assert.equal(wakeJob.kind,'WAKE');assert.deepEqual(wakeJob.payload,{});
+ await app.inject({method:'POST',url:`/device/workspace/${wakeId}`,headers:headers(device),payload:{state:'completed',result:{screen:'AWAKE'}}});
  assert.equal((await app.inject({url:'/device/workspace',headers:headers(admin)})).statusCode,401);
  const request={id:job,kind:'READ',payload:{}};
  assert.equal((await app.inject({method:'POST',url:`/admin/devices/${id}/workspace`,headers:headers(admin),payload:request})).statusCode,200);
@@ -41,7 +47,7 @@ try{
  await app.close();
  await db.execute('DELETE FROM remote_parts WHERE artifact_id=?',[artifact]);
  await db.execute('DELETE FROM remote_artifacts WHERE id=?',[artifact]);
- await db.execute('DELETE FROM remote_jobs WHERE id=? AND device_id=?',[job,id]);
+ await db.execute('DELETE FROM remote_jobs WHERE device_id=?',[id]);
  await db.execute('DELETE FROM devices WHERE id=?',[id]);
  await db.execute('DELETE FROM admin_sessions WHERE digest=?',[hash(admin)]);
  await db.end();

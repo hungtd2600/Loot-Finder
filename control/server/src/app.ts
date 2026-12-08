@@ -24,6 +24,21 @@ export async function buildApp(store:Store,webOrigin:string) {
  const id=(value:unknown)=>z.uuid().parse(value);
  app.post('/device/push',async req=>{const d=await device(req);const v=z.object({token:z.string().min(10).max(4096)}).strict().parse(req.body);await store.db.execute('UPDATE devices SET push_token=? WHERE id=?',[v.token,d]);return {ok:true};});
  await workspaceRoutes(app,store,admin,device,notify);
+ // A viewer may wake the display without acquiring input or changing the farm session.
+ // Persist the request before FCM so it also works while the device socket is asleep.
+ app.post<{Params:{id:string}}>('/admin/devices/:id/live/connect',{config:{rateLimit:{max:20,timeWindow:'1 minute'}}},async req=>{
+  await admin(req);const deviceId=id(req.params.id),target=await store.device(deviceId);
+  if(target.revoked)throw new Problem(404,'Thiết bị đã thu hồi');
+  if(!target.telemetry?.capabilities?.includes('workspace-v1'))throw new Problem(409,'Cần APK 0.6.0 trở lên để bật màn hình từ xa');
+  const value=z.object({id:z.uuid()}).strict().parse(req.body),now=Date.now();
+  const [previous]=await rows<any>(store.db,'SELECT id,device_id,kind,expires_at FROM remote_jobs WHERE id=?',[value.id]);
+  if(previous&&(previous.device_id!==deviceId||previous.kind!=='WAKE'))throw new Problem(409,'ID yêu cầu đã được dùng');
+  if(previous&&Number(previous.expires_at)<=now)throw new Problem(410,'Yêu cầu bật màn hình đã hết hạn; hãy thử lại');
+  const [queued]=previous?[]:await rows<any>(store.db,"SELECT id,expires_at FROM remote_jobs WHERE device_id=? AND kind='WAKE' AND state='queued' AND created_at>? AND expires_at>? ORDER BY created_at DESC LIMIT 1",[deviceId,now-30000,now]);
+  const jobId=previous?.id??queued?.id??value.id,expiresAt=Number(previous?.expires_at??queued?.expires_at??now+120000);
+  if(!previous&&!queued)await store.db.execute('INSERT INTO remote_jobs(id,device_id,kind,payload,state,created_at,expires_at) VALUES(?,?,?,?,?,?,?)',[jobId,deviceId,'WAKE','{}','queued',now,expiresAt]);
+  notify(deviceId);return {jobId,expiresAt};
+ });
  app.setErrorHandler((e,_request,reply)=>{
   if(e instanceof z.ZodError) return reply.code(400).send({error:'Dữ liệu không hợp lệ',details:e.issues.map(i=>i.message)});
   if(e instanceof Problem)return reply.code(e.status).send({error:e.message});

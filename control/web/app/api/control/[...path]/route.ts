@@ -3,7 +3,7 @@ import {NextRequest,NextResponse} from 'next/server';
 export const dynamic='force-dynamic';
 export const maxDuration=120;
 const cookieName='loot_session';
-const allowed=[/^admin\/devices\/[a-f0-9-]{36}\/artifacts(\/[a-f0-9-]{36}\/(ready|[0-9]+))?$/,/^admin\/devices\/[a-f0-9-]{36}\/artifacts\/[a-f0-9-]{36}\/ticket$/,/^auth\/(login|logout|account|password)$/,/^admin\/devices$/,/^admin\/pairing$/,/^admin\/devices\/[a-f0-9-]{36}(\/(commands|logs|photos|sessions|workspace|artifacts)(\/[a-f0-9-]{36})?)?$/,/^realtime\/ticket$/];
+const allowed=[/^admin\/devices\/[a-f0-9-]{36}\/live\/connect$/,/^admin\/devices\/[a-f0-9-]{36}\/artifacts(\/[a-f0-9-]{36}\/(ready|[0-9]+))?$/,/^admin\/devices\/[a-f0-9-]{36}\/artifacts\/[a-f0-9-]{36}\/ticket$/,/^auth\/(login|logout|account|password)$/,/^admin\/devices$/,/^admin\/pairing$/,/^admin\/devices\/[a-f0-9-]{36}(\/(commands|logs|photos|sessions|workspace|artifacts)(\/[a-f0-9-]{36})?)?$/,/^realtime\/ticket$/];
 async function handle(req:NextRequest,context:{params:Promise<{path:string[]}>}) {
  const path=(await context.params).path.join('/');
  if(!allowed.some(p=>p.test(path)))return NextResponse.json({error:'Không tìm thấy API'},{status:404});
