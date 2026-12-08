@@ -28,4 +28,16 @@ Final APK checks also passed after Samsung Close all: the keep-alive service rem
 
 ## Remaining verification
 
-Natural unplugged battery/Doze tests, S21+ checks and a multi-battle manual-takeover regression remain unverified. Authenticated browser visual QA and a full new-device sample collection run remain to be checked by the owner. The source gallery currently lists the most recent 100 images. Text input requires a compatible accessible editor or Android input connection. Detailed battery/performance baselines and p50/p95 across both devices are pending actual runs. The FCM notification checks establish receipt on the tablet, including forced deep idle; they do not prove long-duration natural sleep reliability on every device.
+Natural unplugged battery/Doze tests, S21+ checks and a multi-battle manual-takeover regression remain unverified. A full new-device sample collection run remains to be checked by the owner. The source gallery currently lists the most recent 100 images. Text input requires a compatible accessible editor or Android input connection. Detailed battery/performance baselines and p50/p95 across both devices are pending actual runs. The FCM notification checks establish receipt on the tablet, including forced deep idle; they do not prove long-duration natural sleep reliability on every device.
+
+## Live screen wake fix 0.6.2
+
+Opening Xem màn hình now prepares the device through an authenticated, short-lived durable WAKE job and FCM, waits for the APK to acknowledge AWAKE, then requests live frames. Viewing does not acquire input or pause farming. Manual takeover remains explicit. Missing frames trigger bounded recovery; the same panel provides Bật màn hình / Kết nối lại and actionable timeout/secure-lock errors. An intentional web Lock action suspends automatic wake until the user requests it again.
+
+The relay allows one screenshot request in flight for up to 10 seconds. The old two-second refresh loop could continually replace its request ID and discard slow frames. Device reattachment announces availability to existing viewers. Workspace acknowledgments notify admins only, preventing a second FCM hint from immediately tearing down the recovered socket.
+
+APK 0.6.2 renews a stale socket when FCM wakes a device without active manual control, bypasses ordinary reconnect backoff, and restores the disconnected state when ticket acquisition throws. No input is replayed and no farm session starts as a side effect of viewing.
+
+Authenticated production Edge UI on SM-X526B was exercised directly: the original empty-screen failure was observed; opening the updated tab from a screen-off device displayed a real 2304×1440 frame; manual Home changed the rendered image to the launcher; a tap on that image opened Loot Finder; web Lock followed by Wake restored both image and controls. A separate run confirmed IDLE/Dozing after 45 seconds of forced deep idle, then opened the same tab, received images and successfully used Home. The farm stayed PAUSED with the original three profiles. Battery/idle simulation was restored via a bounded finally guard.
+
+Validation: 31 server tests plus 6 shared tests, TypeScript, Next production build, real TiDB wake job/authentication/deduplication/expiry integration, 42 Kotlin JVM tests and release lint. These are short connected-tablet tests, not an unplugged multi-hour reliability or battery benchmark.

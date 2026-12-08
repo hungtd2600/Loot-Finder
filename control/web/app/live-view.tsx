@@ -64,7 +64,7 @@ export default function LiveView({deviceId,supported,ready,capabilities=[]}:{dev
       case 'live.lease':{const next={id:m.leaseId,ready:m.ready===true};leaseRef.current=next;setLease(next);setPending(!next.ready);busy.current=false;sequence.current=0;if(next.ready){acquiring=false;wantsControl=false;lastFrame=Date.now();setFrame(null);frameRef.current=null;send({type:'live.capture'});}setStatus(next.ready?'Điều khiển tay · Farming đã tạm dừng':'Chờ máy tạm dừng và bật màn hình…');break;}
       case 'live.ack':busy.current=false;setPending(false);if(!m.ok){sleepRequested.current=false;setError(m.message||'Thao tác bị ngắt');}if(sleepRequested.current){awakened=false;setFrame(null);frameRef.current=null;setStatus('Màn hình đã tắt · Bấm “Bật màn hình / Kết nối lại” khi cần');}else send({type:'live.capture'});break;
       case 'live.ended':clearControl();setStatus(m.message||'Đã đóng phiên điều khiển');break;
-      case 'live.error':setError(m.message||'Không nhận được ảnh');setPending(false);if(busy.current){clearControl();ws.close();}else if(!acquiring)void prepare();break;
+      case 'live.error':if(preparing&&!busy.current){setStatus('Đang bật màn hình và khôi phục kết nối ảnh…');break;}setError(m.message||'Không nhận được ảnh');setPending(false);if(busy.current){clearControl();ws.close();}else if(!acquiring)void prepare();break;
      }
     };
     ws.onerror=()=>ws.close();

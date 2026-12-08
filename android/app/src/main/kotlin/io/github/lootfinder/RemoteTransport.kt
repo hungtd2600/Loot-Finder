@@ -25,6 +25,7 @@ internal class RemoteTransport(endpoint:String,private val credential:String="")
         .callTimeout(95,TimeUnit.SECONDS).pingInterval(30,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
     @Volatile private var socket:WebSocket?=null
     fun sendLive(value:JSONObject)=socket?.send(value.toString())==true
+    fun resetLive() {val previous=socket;socket=null;previous?.cancel()}
     private fun request(method:String,path:String,json:JSONObject?=null,binary:ByteArray?=null):Request {
         require(path.startsWith("/")&&!path.startsWith("//"))
         val url=requireNotNull(base.resolve(path));require(url.host==base.host&&url.port==base.port&&url.isHttps)
@@ -46,7 +47,7 @@ internal class RemoteTransport(endpoint:String,private val credential:String="")
     }
     /** The socket is a wakeup hint. Always fetch the durable queue through /device/sync. */
     fun connect(onSync:()->Unit,onClosed:()->Unit,onLive:(JSONObject)->Unit={}) {
-        socket?.cancel()
+        resetLive()
         val ticket=json("POST","/realtime/ticket",JSONObject().put("role","device")).getString("ticket")
         val url=base.newBuilder().encodedPath("/realtime").addQueryParameter("ticket",ticket).build()
         socket=client.newWebSocket(Request.Builder().url(url).build(),object:WebSocketListener(){

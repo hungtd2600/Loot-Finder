@@ -61,7 +61,7 @@ internal object RemoteHub {
     }
     fun sendLive(value:JSONObject)=::connection.isInitialized&&connection.sendLive(value)
     private fun workspacePoll(context:Context) {val b=binding?:return;RemoteWorkspace.poll(context){RemoteTransport(b.getString("endpoint"),b.getString("credential"))}}
-    fun pushSync(){if(::connection.isInitialized)connection.requestSync()}
+    fun pushSync(){main.post {if(::connection.isInitialized)connection.wake(reconnectLive=!RemoteManual.active())}}
     fun pushToken(token:String){if(!::connection.isInitialized)return;connection.submit {binding?.let {b->runCatching {RemoteTransport(b.getString("endpoint"),b.getString("credential")).use {it.json("POST","/device/push",JSONObject().put("token",token))}}}}}
     fun paired()=binding!=null
     fun updateFence()=synchronized(lock){if(!::db.isInitialized)"" else db.policy().let {"${it.controlRevision}:${it.localStopAt}:${db.meta("localControlEpoch")?:"0"}"}}

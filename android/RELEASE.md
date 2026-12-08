@@ -1,8 +1,8 @@
 # Android release
 
-Current distribution: **0.6.1**, versionCode **16**, ARM64 (prerelease for owner validation). Screen capture requires Android 11 or newer (the package minSdk remains 28).
+Current distribution: **0.6.2**, versionCode **17**, ARM64 (prerelease for owner validation). Screen capture requires Android 11 or newer (the package minSdk remains 28).
 
-Asset: `Loot-Finder-0.6.1-FCM.apk`, 24,460,523 bytes. SHA-256: `d33a6945c125e57212f07a98a1d13104bae697ab06fd7a410339a46ea999722b`. This build includes the configured Firebase Android client; service-account credentials are never bundled. See [remote expansion verification and Firebase setup](../control/REMOTE-EXPANSION.md) for completed checks and remaining device requirements.
+Asset: `Loot-Finder-0.6.2-Live-Wake.apk`, 24,460,523 bytes. SHA-256: `1b54409de20ee3680086e1145b5f6b26ad912c2769ec8c2c87e652ec39b3bcf0`. This build renews a stale live socket on FCM, bypasses reconnect backoff for the wake hint, and clears socket readiness if the realtime-ticket request fails. It preserves an active manual lease. Firebase Android configuration is included; service-account credentials are never bundled. See [remote expansion verification and Firebase setup](../control/REMOTE-EXPANSION.md) for completed checks and remaining device requirements.
 
 Build with Java 17+, Android SDK/NDK and the Rust Android target configured as in the project setup. Supply signing credentials through environment variables, never source control:
 

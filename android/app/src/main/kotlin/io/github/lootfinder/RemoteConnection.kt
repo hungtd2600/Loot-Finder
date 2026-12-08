@@ -35,6 +35,17 @@ internal class RemoteConnection(private val store:RemoteStore,private val snapsh
         if(!enabled||!queued.compareAndSet(false,true))return
         io.execute {queued.set(false);sync()}
     }
+    /** A high-priority FCM hint must not wait behind the normal reconnect backoff. */
+    fun wake(reconnectLive:Boolean) {
+        if(!enabled)return
+        io.execute {
+            if(!enabled)return@execute
+            retryAt=0
+            if(reconnectLive){transport?.resetLive();socketReady=false;main.post {live(JSONObject().put("type","live.disconnected"))}}
+            android.util.Log.i("LootRemote","FCM wake reconnect; renewLive=$reconnectLive")
+            sync()
+        }
+    }
     fun sendLive(value:JSONObject)=enabled&&transport?.sendLive(value)==true
     fun submit(run:()->Unit) {io.execute(run)}
     private fun sync() {
@@ -72,7 +83,8 @@ internal class RemoteConnection(private val store:RemoteStore,private val snapsh
             }
             if(!socketReady) {
                 socketReady=true
-                client.connect({requestSync()},{if(transport===client){socketReady=false;main.post {live(JSONObject().put("type","live.disconnected"))}}},{value->main.post {if(enabled&&transport===client)live(value)}})
+                try {client.connect({requestSync()},{if(transport===client){socketReady=false;main.post {live(JSONObject().put("type","live.disconnected"))}}},{value->main.post {if(enabled&&transport===client)live(value)}})}
+                catch(e:Exception){socketReady=false;throw e}
             }
             store.cleanup()
             failures=0;retryAt=0;message="Đã kết nối web"
