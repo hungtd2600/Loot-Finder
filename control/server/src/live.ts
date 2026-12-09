@@ -48,7 +48,8 @@ export class LiveRelay {
   if(m.type==='live.capture'){
    const pending=this.captures.get(deviceId);if(pending&&this.now()-pending.at<=10000)return;
    const owned=this.leases.get(deviceId);const minimum=owned?.owner===peer&&owned.ready?500:1000;
-   if(this.now()-(this.captureAt.get(deviceId)??-Infinity)<minimum)return;
+   const elapsed=this.now()-(this.captureAt.get(deviceId)??-Infinity);
+   if(elapsed<minimum){peer.send({type:'live.deferred',retryAfter:minimum-elapsed+50});return;}
    this.captureAt.set(deviceId,this.now());
    const capture={id:randomUUID(),at:this.now()};this.captures.set(deviceId,capture);device.send({type:'live.capture',requestId:capture.id,binary:this.binaryViewers.has(peer),low:m.low===true});return;
   }
