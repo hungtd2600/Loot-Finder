@@ -88,6 +88,7 @@ internal object RemoteManual {
     }
     private fun capture(context:Context,requestId:String,binary:Boolean,low:Boolean) {
         if(captureBusy||runCatching {UUID.fromString(requestId)}.isFailure)return
+        if(WakeActivity.screenState(context)!="AWAKE") {send("live.error"){put("message","Màn hình đang tắt; cần bật lại trước khi lấy ảnh")};return}
         captureBusy=true
         GestureService.snapshot {bitmap,error ->
             if(bitmap==null){captureBusy=false;send("live.error"){put("message",error?:"Không chụp được màn hình")};return@snapshot}

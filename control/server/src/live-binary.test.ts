@@ -19,3 +19,6 @@ test('binary source/request/expiry, single flight, backward compatibility and ma
  relay.revoke('qa');relay.message(admin,{type:'live.capture'});assert.equal(sent.filter(m=>m.type==='live.capture').length,2);
 });
 test('adaptive rate changes only after consecutive samples and idle or power cap wins',()=>{const r=new LiveRate(),now=Date.now();r.lastInput=now;assert.equal(r.interval(true,now),500);assert.equal(r.interval(false,now),1000);assert.equal(r.interval(true,now+16000),1000);assert.equal(r.interval(true,now+61000),2000);for(let n=0;n<3;n++)r.sample(801);assert.equal(r.level,1);for(let n=0;n<10;n++)r.sample(499);assert.equal(r.level,0);r.sample(100,true);assert.equal(r.interval(true,now),1000);});
+
+import {imagePoint} from '../../web/app/live-point.js';
+test('contain coordinates respect top/side bars, resize and portrait',()=>{const r={left:10,top:20,width:1000,height:1000};assert.equal(imagePoint(r,2000,1000,510,100),null);assert.deepEqual(imagePoint(r,2000,1000,510,520),{x:.5,y:.5});assert.equal(imagePoint(r,1000,2000,100,520),null);assert.deepEqual(imagePoint(r,1000,2000,510,520),{x:.5,y:.5});});

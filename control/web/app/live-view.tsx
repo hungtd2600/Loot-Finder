@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type PointerEvent} from 'react';
 import {unpackFrame} from '../../shared/src/live-frame';
+import {imagePoint} from './live-point';
 import {LiveRate} from './live-rate';
 import {useFeedback} from './feedback';
 import {prepareLiveDevice} from './live-connection';
@@ -14,6 +15,7 @@ export default function LiveView({deviceId,supported,ready,capabilities=[]}:{dev
  const [expanded,setExpanded]=useState(false);
  useEffect(()=>{const change=()=>setExpanded(!!document.fullscreenElement);const key=(e:KeyboardEvent)=>{if(e.key==='Escape')setExpanded(false);};document.addEventListener('fullscreenchange',change);document.addEventListener('keydown',key);return()=>{document.removeEventListener('fullscreenchange',change);document.removeEventListener('keydown',key);};},[]);
  async function fullscreen(){if(expanded){if(document.fullscreenElement)await document.exitFullscreen();setExpanded(false);}else{setExpanded(true);try{await panel.current?.requestFullscreen();}catch{setStatus('Đã mở rộng trong trang · Trình duyệt không cho toàn màn hình');}}}
+ useEffect(()=>{if(!expanded)return;const previous=document.activeElement as HTMLElement|null;const oldOverflow=document.body.style.overflow;document.body.style.overflow='hidden';panel.current?.focus();const trap=(e:KeyboardEvent)=>{if(e.key!=='Tab')return;const buttons=Array.from(panel.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')??[]);const first=buttons[0],last=buttons.at(-1);if(e.shiftKey&&(document.activeElement===first||document.activeElement===panel.current)){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}};document.addEventListener('keydown',trap);return()=>{document.body.style.overflow=oldOverflow;document.removeEventListener('keydown',trap);previous?.focus();};},[expanded]);
  const down=useRef<{x:number;y:number;at:number;frame:Frame}|null>(null);
  const prepareRef=useRef<((manual:boolean)=>void)|null>(null),sleepRequested=useRef(false);
  frameRef.current=frame;leaseRef.current=lease;
@@ -96,11 +98,11 @@ export default function LiveView({deviceId,supported,ready,capabilities=[]}:{dev
   if(kind==='lock')sleepRequested.current=true;
   if(!send({type:'live.input',id:crypto.randomUUID(),leaseId:l.id,sequence:++sequence.current,frameId:source.frameId,kind,...points})){sleepRequested.current=false;busy.current=false;setPending(false);setError('Mất kết nối, thao tác chưa gửi');}
  }
- function pointerDown(e:PointerEvent<HTMLImageElement>){if(!lease?.ready||pending||!frame||clock-frame.at>5000)return;e.preventDefault();rate.current.lastInput=Date.now();const r=e.currentTarget.getBoundingClientRect();down.current={x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height,at:Date.now(),frame};e.currentTarget.setPointerCapture(e.pointerId);}
- function pointerUp(e:PointerEvent<HTMLImageElement>){const start=down.current;down.current=null;if(!start)return;const r=e.currentTarget.getBoundingClientRect(),x=Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),y=Math.min(1,Math.max(0,(e.clientY-r.top)/r.height));if(Math.hypot(x-start.x,y-start.y)<.01)input('tap',{x,y},start.frame);else input('swipe',{x:start.x,y:start.y,toX:x,toY:y,duration:1500},start.frame);}
+ function pointerDown(e:PointerEvent<HTMLImageElement>){if(!lease?.ready||pending||!frame||clock-frame.at>5000)return;const p=imagePoint(e.currentTarget.getBoundingClientRect(),frame.width,frame.height,e.clientX,e.clientY);if(!p)return;e.preventDefault();rate.current.lastInput=Date.now();down.current={...p,at:Date.now(),frame};e.currentTarget.setPointerCapture(e.pointerId);}
+ function pointerUp(e:PointerEvent<HTMLImageElement>){const start=down.current;down.current=null;if(!start)return;const p=imagePoint(e.currentTarget.getBoundingClientRect(),start.frame.width,start.frame.height,e.clientX,e.clientY);if(!p)return;const {x,y}=p;if(Math.hypot(x-start.x,y-start.y)<.01)input('tap',{x,y},start.frame);else input('swipe',{x:start.x,y:start.y,toX:x,toY:y,duration:1500},start.frame);}
  const fresh=!!frame&&clock-frame.at<=5000,canInput=lease?.ready&&fresh&&!pending&&!waking;
  if(!supported)return <section className="panel pad"><h2>Xem và điều khiển thiết bị</h2><p className="muted">Thiết bị cần APK hỗ trợ xem ảnh và điều khiển tay. Các lệnh farming hiện tại vẫn sử dụng bình thường.</p></section>;
- return <section ref={panel} className={`panel pad live-panel ${expanded?'live-expanded':''}`}><div className="section-heading"><div><h2><Eye size={18}/> Xem và điều khiển thiết bị</h2><p className="muted" role="status">{status}</p></div><span className={`pill ${fresh?'good':'neutral'}`}>{fresh?'Ảnh mới':'Chờ ảnh mới'}</span></div>
+ return <section ref={panel} tabIndex={-1} role={expanded?'dialog':undefined} aria-modal={expanded||undefined} aria-label="Xem và điều khiển thiết bị" className={`panel pad live-panel ${expanded?'live-expanded':''}`}><div className="section-heading"><div><h2><Eye size={18}/> Xem và điều khiển thiết bị</h2><p className="muted" role="status">{status}</p></div><span className={`pill ${fresh?'good':'neutral'}`}>{fresh?'Ảnh mới':'Chờ ảnh mới'}</span></div>
   {error&&<div className="banner danger" role="alert"><AlertCircle size={18}/>{error}</div>}
   <div className={`live-image ${lease?.ready?'manual':''}`}>{frame?<img src={frame.url} alt="Ảnh màn hình mới nhất từ thiết bị; bật Điều khiển tay để chạm hoặc vuốt" draggable={false} onPointerDown={pointerDown} onPointerUp={pointerUp} onPointerCancel={()=>{down.current=null;}}/>:<div className="empty" role="status">{status}</div>}</div>
   <p className="muted live-caption">{frame?`Nhận lúc ${new Date(frame.at).toLocaleTimeString('vi-VN')} · ${frame.width} × ${frame.height}${frame.game?'':' · Giao diện thiết bị'}`:'Ảnh chỉ truyền khi đang xem, không tự lưu vào lịch sử.'}</p>
