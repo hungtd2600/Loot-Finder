@@ -112,8 +112,10 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         }
         worker.postDelayed(::capture, 1200)
     }
+    private var lastGesture=JSONObject()
     private fun now() = System.currentTimeMillis()
     private fun report(message: String) {
+        Diagnostics.event(sessionId,house,phase,message,JSONObject().put("stepKey","$phase:${manualQueue?.cursor?:unit}").put("expectedState",pending).put("unitIndex",manualQueue?.current?.unit?.let {config.units.indexOf(it)}?:unit).put("ordinal",manualQueue?.current?.ordinal).put("gesture",lastGesture).put("actionSpeed",actionSpeed))
         status = message
         Log.i("LootScript", message)
         if (logFile.length() > 2_000_000) logFile.writeText("")
@@ -248,20 +250,15 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
     }
     private fun diagnostic(reason: String, slotUnit: ScriptUnit? = null) {
         report(reason)
-        lastBitmap?.let { image ->
-            val file = File(directory, "${now()}-${phase.lowercase()}-${java.util.UUID.randomUUID().toString().take(8)}.png")
-            RemoteHub.diagnostic(image,reason,phase,sessionId)
-            file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            RemoteWorkspace.recordFailure(context,file,reason,sessionId,phase,JSONObject().put("profileId",config.profileId).put("resource",ResourceWorkspace.json(profile)).put("actionSpeed",actionSpeed).put("house",house).put("completed",complete).put("width",config.size.x).put("height",config.size.y).put("device",android.os.Build.MODEL).put("android",android.os.Build.VERSION.SDK_INT).put("apk",AppUpdater.version(context)).put("units",org.json.JSONArray(config.units.map {it.json()})).put("anchors",org.json.JSONArray(config.anchors.map {it.json()})).put("gold",limits[0]).put("elixir",limits[1]).put("dark",limits[2]).put("camera",org.json.JSONArray(listOf(config.up,config.left,config.down,config.settle,config.readTimeout))))
-            if(deploying) (slotUnit ?: activeUnits.getOrNull(unit))?.let {u ->
-                val source=(listOf(u.source)+u.sources).getOrElse(sourceIndex) {u.source}
-                val x=(source.x-80).coerceIn(0,image.width-1);val y=(source.y-100).coerceIn(0,image.height-1)
-                val crop=Bitmap.createBitmap(image,x,y,min(160,image.width-x),min(190,image.height-y))
-                File(directory,"${file.nameWithoutExtension}-slot.png").outputStream().use {crop.compress(Bitmap.CompressFormat.PNG,100,it)}
-                crop.recycle()
-            }
-            directory.listFiles { f -> f.extension == "png" }?.sortedByDescending { it.lastModified() }?.drop(40)?.forEach { it.delete() }
-        }
+        checkpoint(reason)
+    }
+    private var frameAt=0L
+    private var frameHouse=0
+    private var framePhase=""
+    private fun checkpoint(reason:String?=null) {
+        val snapshot=runCatching {RemoteWorkspace.editable(context,config.profileId)}.getOrElse {JSONObject().put("profileId",config.profileId)}
+        snapshot.put("config",JSONObject().put("version",2).put("anchors",org.json.JSONArray(config.anchors.map {it.json()})).put("units",org.json.JSONArray(config.units.map {it.json()})).put("up",config.up).put("left",config.left).put("down",config.down).put("settle",config.settle).put("readTimeout",config.readTimeout)).put("resource",ResourceWorkspace.json(profile)).put("actionSpeed",actionSpeed).put("apk",AppUpdater.version(context)).put("android",android.os.Build.VERSION.SDK_INT).put("device",android.os.Build.MODEL).put("unitIndex",manualQueue?.current?.unit?.let {config.units.indexOf(it)}?:unit).put("queueCursor",manualQueue?.cursor).put("frameHouse",frameHouse).put("framePhase",framePhase).put("pending",pending).put("failures",failures)
+        Diagnostics.checkpoint(context,lastBitmap,sessionId,house,phase,snapshot,reason,frameAt)
     }
     private fun openGame() {
         val intent = context.packageManager.getLaunchIntentForPackage(GestureService.GAME)
@@ -328,7 +325,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
                     diagnostic("Không chụp được ảnh: $error")
                     stop("Cần kiểm tra quyền chụp qua trợ năng: $error")
                 } else {
-                    lastBitmap?.recycle(); lastBitmap = bitmap
+                    lastBitmap?.recycle(); frameAt=now();frameHouse=house;framePhase=phase;lastBitmap = bitmap
                     if (now() >= nextAt) observe(bitmap)
                 }
             } catch (e: Exception) {
@@ -457,14 +454,14 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         }
         if(village&&phase!="RETURN"&&!atVillage())return
         if (phase != "RETURN" && !preview && isScreen("RETURN")) {
-            resultSeen = true; phase = "RETURN"; until = now() + 45000
+            checkpoint();resultSeen = true; phase = "RETURN"; until = now() + 45000
             tap(requireNotNull(config.anchor("RETURN")).point, "Về làng"); return
         }
         if (phase == "RETURN") {
             if (village) {
                 if (resultSeen && engaged && ownsBattle) complete++
                 else report("Trận trước/gián đoạn được ghi riêng, không tăng bộ đếm")
-                report("Đã về làng; hoàn tất $complete/$limit")
+                checkpoint();report("Đã về làng; hoàn tất $complete/$limit")
                 phase = "NAV"; engaged = false; ownsBattle=false; resultSeen = false; failures = 0; zoomed = false
                 pending = null; until = now() + 90000; persist()
                 if(!atVillage())return
@@ -579,7 +576,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
     private fun mono()=android.os.SystemClock.elapsedRealtime()
     private fun deploy(pixels:ByteBuffer,preview:Boolean,active:Boolean) {
         if(!preview && !active) {if(now()>=until) recover(false);return}
-        if(manualQueue==null) manualQueue=CoordinateQueue(activeUnits)
+        if(manualQueue==null) {checkpoint();manualQueue=CoordinateQueue(activeUnits)}
         pumpCoordinates()
     }
     private fun pumpCoordinates() {
@@ -594,7 +591,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         if(now()<nextAt) {worker.postDelayed(::pumpCoordinates,minOf(nextAt-now(),skill?.let {(it.due-mono()).coerceAtLeast(1)} ?: Long.MAX_VALUE).coerceAtLeast(1));return}
         if(q.done) {
             manualQueue=null;selected=false
-            if(!spellPhase) {phase="SPELL_CAMERA";nextAt=now();report("Đã gửi hết thao tác đội hình và kỹ năng; chuyển camera phép")}
+            checkpoint();if(!spellPhase) {phase="SPELL_CAMERA";nextAt=now();report("Đã gửi hết thao tác đội hình và kỹ năng; chuyển camera phép")}
             else {phase="RESULT";until=now()+180000;report("Đã gửi hết thao tác phép; chờ kết quả")}
             persist();return
         }
@@ -617,10 +614,11 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         }
     }
     private fun coordinateGesture(from:ScriptPoint,to:ScriptPoint?,duration:Int,label:String,finished:(Boolean)->Unit) {
-        report(label);val token=beginGesture(10000L+duration+650)
+        lastGesture=JSONObject().put("from",from.json()).put("to",to?.json()).put("durationMs",duration).put("holdMs",if(to!=null)650 else 0);report(label);val token=beginGesture(10000L+duration+650)
         val callback:(Boolean)->Unit={ok->worker.post {
             if(!alive || token!=gestureToken) return@post
             busy=false;report("${if(ok) "Android hoàn tất" else "Bỏ thao tác bị ngắt"}: $label")
+            if(!ok)diagnostic("Cử chỉ bị ngắt: $label")
             finished(ok);persist()
             if(!ok && !GestureService.inGame && !GestureService.inTool && !GestureService.toolVisible) recover(true)
             else worker.post(::pumpCoordinates)

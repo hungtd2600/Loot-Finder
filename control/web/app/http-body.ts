@@ -1,0 +1,1 @@
+export function bodyHeaders(body:unknown,binary=false):Record<string,string>{return body!=null&&(typeof body!=='string'||body.length>0)&&(!(body instanceof ArrayBuffer)||body.byteLength>0)?{'Content-Type':binary?'application/octet-stream':'application/json'}:{};}

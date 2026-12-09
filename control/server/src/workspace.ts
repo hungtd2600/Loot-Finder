@@ -23,7 +23,7 @@ export async function workspaceRoutes(app:FastifyInstance,store:Store,admin:(r:a
  const check=async(id:string)=>{const d=await store.device(uuid.parse(id));if(d.revoked)throw new Problem(404,'Thiết bị đã thu hồi');return d;};
  app.post<{Params:{id:string}}>('/admin/devices/:id/workspace',async req=>{
   await admin(req);const target=await check(req.params.id);if(!target.telemetry?.capabilities?.includes('workspace-v1'))throw new Problem(409,'Cần cập nhật APK 0.6.0 để quản lý hồ sơ từ xa');
-  const v=z.object({id:uuid,kind:z.enum(['WAKE','READ','CREATE','CLONE','RENAME','SAVE','DELETE','EXPORT','CAPTURE','IMAGE','BUILD_BUTTON','CHECK_BUTTON','TRAIN_RESOURCES','CHECK_RESOURCES','IMPORT_IMAGE','THUMBS']),payload:z.record(z.string(),z.unknown()).default({})}).strict().parse(req.body);
+  const v=z.object({id:uuid,kind:z.enum(['REPORT_FAILURE','PATCH_PREVIEW','PATCH_APPLY','WAKE','READ','CREATE','CLONE','RENAME','SAVE','DELETE','EXPORT','CAPTURE','IMAGE','BUILD_BUTTON','CHECK_BUTTON','TRAIN_RESOURCES','CHECK_RESOURCES','IMPORT_IMAGE','THUMBS']),payload:z.record(z.string(),z.unknown()).default({})}).strict().parse(req.body);
   if(Buffer.byteLength(JSON.stringify(v.payload))>450000)throw new Problem(413,'Cấu hình quá lớn');
   const [old]=await rows<any>(store.db,'SELECT device_id,kind,payload FROM remote_jobs WHERE id=?',[v.id]);
   if(old){if(old.device_id!==req.params.id||old.kind!==v.kind||JSON.stringify(json(old.payload))!==JSON.stringify(v.payload))throw new Problem(409,'ID yêu cầu đã được dùng');}

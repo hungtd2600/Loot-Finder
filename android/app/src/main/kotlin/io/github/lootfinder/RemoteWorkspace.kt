@@ -13,7 +13,7 @@ internal object RemoteWorkspace {
     private val worker=Executors.newSingleThreadExecutor()
     private val busy=AtomicBoolean(false)
     private fun hash(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it)}
-    private fun revision(context:Context):String = synchronized(AppData.get(context)) {
+    internal fun revision(context:Context):String = synchronized(AppData.get(context)) {
         val data=AppData.get(context);val digest=MessageDigest.getInstance("SHA-256");digest.update(data.snapshotSections().toString().toByteArray())
         File(data.directory,"resources").listFiles()?.filter {it.isFile&&it.extension=="bin"}?.sortedBy {it.name}?.forEach {file->digest.update(file.name.toByteArray());file.inputStream().use {input->val b=ByteArray(65536);while(true){val n=input.read(b);if(n<0)break;digest.update(b,0,n)}}}
         digest.digest().joinToString(""){"%02x".format(it)}
@@ -45,6 +45,27 @@ internal object RemoteWorkspace {
     }
     private fun execute(context:Context,c:RemoteTransport,job:String,kind:String,v:JSONObject):JSONObject {
         val data=AppData.get(context);val profiles=BattleProfiles(context)
+        if(kind=="REPORT_FAILURE") {
+            if(v.optString("battleId")!="current")return Diagnostics.report(context,v.getString("battleId"),v.optString("reason","Người dùng báo lỗi kết quả trong game").take(500))
+            val id=v.optString("profileId",profiles.selected);val cfg=editable(context,id);val session=context.getSharedPreferences("script_session",0);val latch=java.util.concurrent.CountDownLatch(1);var image:android.graphics.Bitmap?=null
+            GestureService.snapshot {b,_->image=b;latch.countDown()};latch.await(15,java.util.concurrent.TimeUnit.SECONDS)
+            val incident=try{Diagnostics.checkpoint(context,image,session.getString("session_id",null)?:java.util.UUID.randomUUID().toString(),session.getInt("house",0),"MANUAL",cfg,"Người dùng yêu cầu chẩn đoán hiện tại; không suy diễn bước farm từ ảnh",if(image!=null)System.currentTimeMillis()else 0)}finally{image?.recycle()};Diagnostics.awaitWrites();return JSONObject().put("id",incident)
+        }
+        if(kind=="PATCH_PREVIEW") {
+            val patch=v.getJSONObject("patch");val snapshot=editable(context,patch.getString("profileId"));val edited=ProfilePatch.apply(snapshot,patch)
+            val prepared=JSONObject().put("profileId",snapshot.getString("profileId")).put("baseRevision",snapshot.getString("baseRevision")).put("configs",JSONObject().put("${snapshot.getInt("width")}x${snapshot.getInt("height")}:${snapshot.getString("profileId")}",edited.getJSONObject("config").toString())).put("resource",edited.getJSONObject("resource")).put("run",edited.getJSONObject("run")).put("deviceSections",edited.getJSONObject("deviceSections"))
+            val record=JSONObject().put("patch",patch).put("before",snapshot).put("payload",prepared).put("at",System.currentTimeMillis())
+            File(context.filesDir,"workspace/previews/$job.json").apply {parentFile!!.mkdirs();writeText(record.toString())}
+            return JSONObject().put("previewId",job).put("changes",patch.getJSONArray("changes")).put("baseRevision",snapshot.getString("baseRevision")).put("sharedWarning",patch.getJSONArray("changes").toString().contains("deviceSections")||patch.getJSONArray("changes").toString().contains("resource"))
+        }
+        if(kind=="PATCH_APPLY") {
+            val id=v.getString("previewId");require(runCatching {java.util.UUID.fromString(id)}.isSuccess)
+            val record=JSONObject(File(context.filesDir,"workspace/previews/$id.json").readText());require(System.currentTimeMillis()-record.getLong("at")<86400000){"Preview hết hạn"}
+            check(!File(context.filesDir,"workspace/pending.json").exists()){"Còn cấu hình chờ áp dụng"}
+            ProfilePatch.apply(editable(context,record.getJSONObject("patch").getString("profileId")),record.getJSONObject("patch"))
+            File(context.filesDir,"workspace/patch-backups/$id.json").apply {parentFile!!.mkdirs();writeText(record.toString())}
+            return execute(context,c,job,"SAVE",record.getJSONObject("payload")).put("patch",record.getJSONObject("patch"))
+        }
         if(kind=="THUMBS") {
             val id=v.getString("profileId");require(profiles.entries.any {it.first==id});val result=JSONObject();val rows=data.section("configs").all.filterKeys {it.endsWith(":$id")}
             rows.values.forEach {value->val units=JSONObject(value.toString()).getJSONArray("units");repeat(units.length().coerceAtMost(60)){i->val u=units.getJSONObject(i);val key=u.optString("sampleId",u.getString("name"));if(!result.has(key))runCatching {
@@ -94,20 +115,20 @@ internal object RemoteWorkspace {
             android.os.Handler(android.os.Looper.getMainLooper()).post {WakeActivity.ensure(context,{RemoteHub.updateFence()==fence}) {e->error=e;latch.countDown()}}
             check(latch.await(15,java.util.concurrent.TimeUnit.SECONDS)){"Hết giờ bật màn hình"};check(error==null){error!!};return JSONObject().put("screen",WakeActivity.screenState(context))
         }
-        if(kind=="READ")return JSONObject().put("revision",revision(context)).put("sections",data.snapshotSections()).put("pending",File(context.filesDir,"workspace/pending.json").exists()).put("resource",ResourceProfile.read(context)?.let(ResourceWorkspace::json)).put("images",JSONArray(File(data.directory,"images").listFiles()?.filter {it.isFile&&SampleImages.validId(it.nameWithoutExtension)}?.sortedByDescending {it.lastModified()}?.take(100)?.map {file->JSONObject().put("id",file.nameWithoutExtension).put("at",file.lastModified()).put("bytes",file.length())}?:emptyList<JSONObject>())).put("errors",JSONArray(File(context.filesDir,"workspace/errors").listFiles()?.sortedByDescending {it.lastModified()}?.mapNotNull {runCatching {JSONObject(File(it,"failure.json").readText()).let {v->JSONObject().put("id",v.getString("id")).put("at",v.getLong("at")).put("reason",v.getString("reason"))}}.getOrNull()}?:emptyList<JSONObject>()))
+        if(kind=="READ")return JSONObject().put("revision",revision(context)).put("sections",data.snapshotSections()).put("pending",File(context.filesDir,"workspace/pending.json").exists()).put("resource",ResourceProfile.read(context)?.let(ResourceWorkspace::json)).put("images",JSONArray(File(data.directory,"images").listFiles()?.filter {it.isFile&&SampleImages.validId(it.nameWithoutExtension)}?.sortedByDescending {it.lastModified()}?.take(100)?.map {file->JSONObject().put("id",file.nameWithoutExtension).put("at",file.lastModified()).put("bytes",file.length())}?:emptyList<JSONObject>())).put("battles",Diagnostics.battles(context)).put("patchBackups",JSONArray(File(context.filesDir,"workspace/patch-backups").listFiles()?.sortedByDescending {it.lastModified()}?.take(40)?.mapNotNull {runCatching {JSONObject(it.readText()).let {r->JSONObject().put("id",it.nameWithoutExtension).put("at",r.getLong("at")).put("patch",r.getJSONObject("patch"))}}.getOrNull()}?:emptyList<JSONObject>())).put("errors",JSONArray(File(context.filesDir,"workspace/errors").listFiles()?.sortedByDescending {it.lastModified()}?.mapNotNull {runCatching {JSONObject(File(it,"failure.json").readText()).let {v->JSONObject().put("id",v.getString("id")).put("at",v.getLong("at")).put("reason",v.getString("reason")).put("phase",v.optString("phase")).put("profileId",v.optJSONObject("effectiveConfig")?.optString("profileId")).put("evidence",v.optString("evidence","legacy"))}}.getOrNull()}?:emptyList<JSONObject>()))
         if(kind=="EXPORT"||kind=="CAPTURE"||kind=="IMAGE") {
             val finished=File(context.cacheDir,"$job."+if(kind in listOf("CAPTURE","IMAGE"))"png" else "zip")
             val file=if(finished.exists())finished else File(context.cacheDir,finished.name+".part")
             if(!finished.exists()) {
                 file.delete()
-                if(kind=="IMAGE") {val imageId=v.getString("imageId");require(SampleImages.validId(imageId));File(data.directory,"images/$imageId.png").copyTo(file)} else if(kind=="CAPTURE") {
+                if(kind=="IMAGE"&&v.has("errorId")){val id=v.getString("errorId");require(runCatching {java.util.UUID.fromString(id)}.isSuccess);val source=File(context.filesDir,"workspace/errors/$id/frame.png");check(source.exists()){"Ảnh gốc đã hết hạn"};source.copyTo(file)} else if(kind=="IMAGE") {val imageId=v.getString("imageId");require(SampleImages.validId(imageId));File(data.directory,"images/$imageId.png").copyTo(file)} else if(kind=="CAPTURE") {
                     val latch=java.util.concurrent.CountDownLatch(1);var error:String?=null
                     GestureService.snapshot {image,e->try {if(image==null)error=e?:"Không có ảnh" else file.outputStream().use {image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)}}finally{image?.recycle();latch.countDown()}}
                     check(latch.await(15,java.util.concurrent.TimeUnit.SECONDS)){"Hết giờ chụp"};check(error==null){error!!}
                 } else if(v.has("errorId")) {
                     val errorId=v.getString("errorId");require(runCatching {java.util.UUID.fromString(errorId)}.isSuccess)
                     val error=File(context.filesDir,"workspace/errors/$errorId");check(error.isDirectory){"Dữ liệu lỗi đã hết hạn"}
-                    java.util.zip.ZipOutputStream(file.outputStream()).use {zip->error.listFiles()?.filter {it.isFile}?.forEach {source->zip.putNextEntry(java.util.zip.ZipEntry(source.name));source.inputStream().use {it.copyTo(zip)};zip.closeEntry()}}
+                    Diagnostics.export(context,errorId,file)
                     require(file.length()<=32L*1024*1024){"Gói lỗi vượt 32 MiB"}
                 } else {val size=requireNotNull(DeviceCalibration.landscape(context));file.outputStream().use {data.export(it,size.x,size.y,v.optString("profileId").takeIf {it.isNotBlank()})}}
             }
@@ -150,6 +171,12 @@ internal object RemoteWorkspace {
             } else error("Không hỗ trợ workspace action")
             return JSONObject().put("revision",revision(context)).put("pending",File(context.filesDir,"workspace/pending.json").exists())
         }
+    }
+    internal fun editable(context:Context,id:String):JSONObject {
+        val data=AppData.get(context);require(BattleProfiles(context).entries.any {it.first==id}){"Hồ sơ không tồn tại"};val size=requireNotNull(DeviceCalibration.landscape(context));val key="${size.x}x${size.y}:$id";val cfg=JSONObject(requireNotNull(data.section("configs").getString(key,null)))
+        val globals=JSONObject();data.snapshotSections().let {sections->sections.keys().forEach {k->if(k in listOf("speed","popups","readiness","samples")||k.startsWith("calibration:")||k.startsWith("verification:"))globals.put(k,sections.get(k))}}
+        val run=RunSettings(context,id)
+        return JSONObject().put("profileId",id).put("width",size.x).put("height",size.y).put("baseRevision",revision(context)).put("config",cfg).put("resource",ResourceWorkspace.json(requireNotNull(ResourceProfile.read(context,size)))).put("deviceSections",globals).put("run",JSONObject(data.section("runs").getString(id,null)?:JSONObject().put("limits",JSONArray(run.limits.toList())).put("count",run.battleLimit).put("speed",run.useSpeed).toString()))
     }
     fun applyPending(context:Context):String? = synchronized(AppData.get(context)) {
         val f=File(context.filesDir,"workspace/pending.json");if(!f.exists())return null

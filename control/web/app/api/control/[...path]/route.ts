@@ -1,3 +1,4 @@
+import {bodyHeaders} from '../../../http-body';
 import {cookies} from 'next/headers';
 import {NextRequest,NextResponse} from 'next/server';
 export const dynamic='force-dynamic';
@@ -16,7 +17,10 @@ async function handle(req:NextRequest,context:{params:Promise<{path:string[]}>})
  if(path!=='auth/login'&&!credential)return NextResponse.json({error:'Cần đăng nhập'},{status:401});
  const url=new URL(path+req.nextUrl.search,backend.href.replace(/\/?$/,'/'));
  try {
-  const upstream=await fetch(url,{method:req.method,headers:{'Content-Type':req.headers.get('content-type')==='application/octet-stream'?'application/octet-stream':'application/json',...(credential?{Authorization:`Bearer ${credential}`}:{})},body:['GET','HEAD'].includes(req.method)?undefined:req.headers.get('content-type')==='application/octet-stream'?await req.arrayBuffer():await req.text(),cache:'no-store',signal:AbortSignal.timeout(90000)});
+  const binary=req.headers.get('content-type')==='application/octet-stream';
+  const body=['GET','HEAD'].includes(req.method)?undefined:binary?await req.arrayBuffer():await req.text();
+  const hasBody=body instanceof ArrayBuffer?body.byteLength>0:!!body?.length;
+  const upstream=await fetch(url,{method:req.method,headers:{...bodyHeaders(body,binary),...(credential?{Authorization:`Bearer ${credential}`}:{})},body:hasBody?body:undefined,cache:'no-store',signal:AbortSignal.timeout(90000)});
   if(path.endsWith('/ticket')&&path.includes('/artifacts/')&&upstream.ok){const v=await upstream.json();return NextResponse.json({...v,url:new URL(v.path,backend).href});}
   if(path==='auth/login'&&upstream.ok){const value=await upstream.json();if(typeof value.token!=='string')throw Error('Invalid login');jar.set(cookieName,value.token,{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',path:'/',maxAge:7*86400});return NextResponse.json({ok:true});}
   if((['auth/logout','auth/password'].includes(path)&&upstream.ok)||upstream.status===401)jar.delete(cookieName);
