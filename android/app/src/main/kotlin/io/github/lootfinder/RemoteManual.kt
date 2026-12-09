@@ -54,7 +54,7 @@ internal object RemoteManual {
     fun receive(context:Context,value:JSONObject) {main.post {
         when(value.optString("type")) {
             "live.disconnected","live.cancel"->cancel()
-            "live.capture"->capture(context,value.optString("requestId"))
+            "live.capture"->capture(context,value.optString("requestId"),value.optBoolean("binary"),value.optBoolean("low"))
             "live.acquire"->{
                 val id=value.optString("leaseId");if(runCatching {UUID.fromString(id)}.isFailure)return@post
                 cancel();val l=ManualLease(id,RemoteHub.manualRevision(),now()+15000);lease=l
@@ -86,7 +86,7 @@ internal object RemoteManual {
         val active=!preview&&(matches("ACTIVE")||matches("SURRENDER"))
         return active to (active||preview)
     }
-    private fun capture(context:Context,requestId:String) {
+    private fun capture(context:Context,requestId:String,binary:Boolean,low:Boolean) {
         if(captureBusy||runCatching {UUID.fromString(requestId)}.isFailure)return
         captureBusy=true
         GestureService.snapshot {bitmap,error ->
@@ -95,11 +95,15 @@ internal object RemoteManual {
             val focus=if(active())GestureService.focusToken else null
             val inspect=game && active()
             val captureLease=lease
+            val power=context.getSystemService(android.os.PowerManager::class.java)
+            val limited=power.isPowerSaveMode||(android.os.Build.VERSION.SDK_INT>=29&&power.currentThermalStatus>=android.os.PowerManager.THERMAL_STATUS_MODERATE)
+            val reduced=low||limited;val edge=if(reduced)800 else 960
+            val scale=minOf(1f,edge.toFloat()/maxOf(w,h));val iw=(w*scale).toInt();val ih=(h*scale).toInt()
             images.execute {
                 val battle=if(inspect)runCatching {battleState(context,bitmap)}.getOrDefault(true to true)else false to false
                 val result=runCatching {
-                    val scale=minOf(1f,1280f/maxOf(w,h));val small=if(scale<1)Bitmap.createScaledBitmap(bitmap,(w*scale).toInt(),(h*scale).toInt(),true)else bitmap
-                    try {ByteArrayOutputStream().use {out->small.compress(Bitmap.CompressFormat.JPEG,70,out);out.toByteArray()}}finally{if(small!==bitmap)small.recycle()}
+                    val small=if(scale<1)Bitmap.createScaledBitmap(bitmap,iw,ih,true)else bitmap
+                    try {ByteArrayOutputStream().use {out->small.compress(Bitmap.CompressFormat.JPEG,if(reduced)50 else 60,out);out.toByteArray()}}finally{if(small!==bitmap)small.recycle()}
                 }
                 bitmap.recycle()
                 main.post {
@@ -108,7 +112,10 @@ internal object RemoteManual {
                         if(bytes.size>512*1024)return@onSuccess
                         frames.add(ManualFrame(id,at,w,h,game,battle.second,focus));width=w;height=h
                         if(battle.first&&captureLease!=null&&lease===captureLease&&captureLease.ready&&valid(captureLease))RemoteHub.noteManualBattle()
-                        send("live.frame"){put("requestId",requestId);put("frameId",id);put("width",w);put("height",h);put("game",game);put("jpeg",Base64.encodeToString(bytes,Base64.NO_WRAP))}
+                        if(binary){
+                            val header=JSONObject().put("type","live.frame").put("requestId",requestId).put("frameId",id).put("width",w).put("height",h).put("imageWidth",iw).put("imageHeight",ih).put("game",game).put("limited",limited).toString().toByteArray(Charsets.UTF_8)
+                            val packet=ByteBuffer.allocate(8+header.size+bytes.size).putInt(0x4c465231).putInt(header.size).put(header).put(bytes).array();RemoteHub.sendBinary(packet)
+                        }else send("live.frame"){put("requestId",requestId);put("frameId",id);put("width",w);put("height",h);put("game",game);put("jpeg",Base64.encodeToString(bytes,Base64.NO_WRAP))}
                     }.onFailure {send("live.error"){put("message","Không xử lý được ảnh")}}
                 }
             }

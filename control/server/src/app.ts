@@ -64,7 +64,7 @@ export async function buildApp(store:Store,webOrigin:string) {
  app.get('/admin/devices',async req=>{await admin(req);return {devices:await store.devices()};});
  app.post('/admin/pairing',async req=>{await admin(req);return store.pairing();});
  app.patch<{Params:{id:string}}>('/admin/devices/:id',async req=>{await admin(req);const v=z.object({name:z.string().trim().min(1).max(100)}).strict().parse(req.body);await store.rename(id(req.params.id),v.name);notify(req.params.id);return {ok:true};});
- app.delete<{Params:{id:string}}>('/admin/devices/:id',async req=>{await admin(req);await store.revoke(id(req.params.id));for(const c of clients)if(c.role==='device'&&c.id===req.params.id)c.socket.close(4001,'revoked');notify(req.params.id);return {ok:true};});
+ app.delete<{Params:{id:string}}>('/admin/devices/:id',async req=>{await admin(req);await store.revoke(id(req.params.id));live.revoke(req.params.id);for(const c of clients)if(c.role==='device'&&c.id===req.params.id)c.socket.close(4001,'revoked');notify(req.params.id);return {ok:true};});
  app.post<{Params:{id:string}}>('/admin/devices/:id/commands',async req=>{await admin(req);const c=await store.enqueue(id(req.params.id),createCommand.parse(req.body));if(['START','RESUME','STOP_NOW','STOP_AFTER_BATTLE'].includes(c.type))live.invalidate(req.params.id);notify(req.params.id);return c;});
  app.get<{Params:{id:string}}>('/admin/devices/:id/commands',async req=>{await admin(req);return {commands:await store.commands(id(req.params.id))};});
  app.get<{Params:{id:string}}>('/admin/devices/:id/sessions',async req=>{await admin(req);return {sessions:await store.sessions(id(req.params.id))};});
@@ -93,18 +93,19 @@ export async function buildApp(store:Store,webOrigin:string) {
   void store.authorizedDigest(entry.digest,entry.role).then(valid=>{
    if(!valid){socket.destroy();return;}
    wss.handleUpgrade(req,socket,head,ws=>{
-    const peer:LivePeer={role:entry.role,id:entry.id,send:(message)=>{if(ws.readyState!==WebSocket.OPEN)return;if(ws.bufferedAmount>1500000){ws.terminate();return;}ws.send(JSON.stringify(message));}};
+    const peer:LivePeer={close:()=>ws.close(4001,'device revoked'),sendBinary:(bytes)=>{if(ws.readyState!==WebSocket.OPEN||ws.bufferedAmount>600000)return false;ws.send(bytes,{binary:true});return true;},role:entry.role,id:entry.id,send:(message)=>{if(ws.readyState!==WebSocket.OPEN)return;if(ws.bufferedAmount>1500000){ws.terminate();return;}ws.send(JSON.stringify(message));}};
     const c={socket:ws,...entry,peer};clients.add(c);live.attach(peer);
     const closed=()=>{clients.delete(c);live.detach(peer);};ws.on('close',closed);ws.on('error',closed);
     ws.on('message',(data,binary)=>{void (async()=>{
-     if(binary||entry.role==='admin'&&Buffer.byteLength(data.toString())>8192){ws.close(1009,'payload limit');return;}
+     if(binary){if(entry.role!=='device'){ws.close(1009,'binary source');return;}live.binary(peer,new Uint8Array(data as Buffer));return;}
+     if(entry.role==='admin'&&Buffer.byteLength(data.toString())>8192){ws.close(1009,'payload limit');return;}
      let message:Record<string,unknown>;try{message=JSON.parse(data.toString());}catch{peer.send({type:'pong'});return;}
      if(typeof message.type!=='string'||!message.type.startsWith('live.')){peer.send({type:'pong'});return;}
      try {
       if(message.type==='live.watch'&&entry.role==='admin') {
        const deviceId=id(message.deviceId);const d=await store.device(deviceId);
        if(d.revoked)throw new Problem(404,'Thiết bị đã thu hồi');
-       if(ws.readyState===WebSocket.OPEN)live.watch(peer,deviceId);
+       if(ws.readyState===WebSocket.OPEN)live.watch(peer,deviceId,message.binary===true);
       }else live.message(peer,message);
      }catch{peer.send({type:'live.error',message:'Không mở được phiên xem/điều khiển'});}
     })().catch(()=>ws.close(1011,'live error'));});

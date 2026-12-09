@@ -71,7 +71,7 @@ export class Store {
  }
  async device(id:string){const d=(await this.devices()).find(d=>d.id===id);if(!d) throw new Problem(404,'Không tìm thấy thiết bị');return d;}
  async rename(id:string,name:string){await this.device(id);await this.db.execute('UPDATE devices SET name=? WHERE id=?',[name,id]);}
- async revoke(id:string){await this.db.execute('UPDATE devices SET revoked_at=? WHERE id=?',[Date.now(),id]);await this.db.execute("UPDATE commands SET state='superseded',message='Thiết bị đã bị thu hồi' WHERE device_id=? AND state IN ('queued','received','executing')",[id]);}
+ async revoke(id:string){await this.db.execute('UPDATE devices SET revoked_at=? WHERE id=?',[Date.now(),id]);await this.db.execute("UPDATE commands SET state='superseded',message='Thiết bị đã bị thu hồi' WHERE device_id=? AND state IN ('queued','received','executing')",[id]);await this.db.execute("UPDATE remote_jobs SET state='rejected',result=? WHERE device_id=? AND state='queued'",[JSON.stringify({error:'Thiết bị đã bị thu hồi'}),id]);}
  async telemetry(id:string,value:Telemetry){
   const now=Date.now();await this.db.execute('UPDATE devices SET telemetry=?,last_seen=? WHERE id=? AND revoked_at IS NULL',[JSON.stringify(value),now,id]);
   if(value.sessionId)await this.db.execute('INSERT INTO run_sessions(device_id,session_id,started_at,updated_at,completed,house,phase,desired,config) VALUES(?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE updated_at=VALUES(updated_at),completed=VALUES(completed),house=VALUES(house),phase=VALUES(phase),desired=VALUES(desired),config=VALUES(config)',[id,value.sessionId,now,now,value.completed,value.house,value.phase,value.desired,value.config?JSON.stringify(value.config):null]);

@@ -1,7 +1,8 @@
+import {unpackFrame} from '../../shared/src/live-frame.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 
-export interface LivePeer {role:'admin'|'device';id:string;send:(message:unknown)=>void;}
+export interface LivePeer {role:'admin'|'device';id:string;send:(message:unknown)=>void;sendBinary?:(bytes:Uint8Array)=>boolean;close?:()=>void;}
 type Lease={id:string;owner:LivePeer;device:LivePeer;ready:boolean;expires:number;sequence:number;pending?:{id:string;expires:number}};
 type Frame={id:string;at:number;width:number;height:number;game:boolean};
 const identifier=z.uuid();
@@ -13,6 +14,7 @@ const input=z.object({type:z.literal('live.input'),id:identifier,leaseId:identif
 /** Ephemeral frames and short-lived input, deliberately separate from durable farm commands. */
 export class LiveRelay {
  private watchers=new Map<LivePeer,string>();
+ private binaryViewers=new Set<LivePeer>();
  private devices=new Map<string,LivePeer>();
  private leases=new Map<string,Lease>();
  private frames=new Map<string,Frame[]>();
@@ -21,7 +23,7 @@ export class LiveRelay {
  constructor(private now=Date.now){}
  attach(peer:LivePeer){if(peer.role==='device'){const old=this.devices.get(peer.id);if(old)this.detach(old);this.devices.set(peer.id,peer);for(const [w,id]of this.watchers)if(id===peer.id)w.send({type:'live.available',connected:true});}}
  detach(peer:LivePeer){
-  const watched=this.watchers.get(peer);this.watchers.delete(peer);
+  const watched=this.watchers.get(peer);this.watchers.delete(peer);this.binaryViewers.delete(peer);
   for(const [id,l]of this.leases)if(l.owner===peer||l.device===peer)this.cancel(id,'Kết nối điều khiển đã đóng');
   if(peer.role==='device'&&this.devices.get(peer.id)===peer){this.devices.delete(peer.id);this.frames.delete(peer.id);this.captures.delete(peer.id);this.captureAt.delete(peer.id);for(const [w,id]of this.watchers)if(id===peer.id){w.send({type:'live.available',connected:false});w.send({type:'live.error',message:'Thiết bị mất kết nối'});}}
   if(watched&&!this.hasWatchers(watched)){this.frames.delete(watched);this.captures.delete(watched);}
@@ -29,10 +31,11 @@ export class LiveRelay {
  private hasWatchers(id:string){return [...this.watchers.values()].includes(id);}
  private error(peer:LivePeer,message:string){peer.send({type:'live.error',message});}
  invalidate(id:string,message='Có lệnh điều khiển mới hơn'){this.cancel(id,message);this.frames.delete(id);}
+ revoke(id:string){this.invalidate(id,'Thiết bị đã bị xóa khỏi web');this.captures.delete(id);this.captureAt.delete(id);for(const [peer,deviceId]of this.watchers)if(deviceId===id){this.watchers.delete(peer);this.binaryViewers.delete(peer);peer.send({type:'live.error',message:'Thiết bị đã bị xóa; cần ghép lại để quản trị'});peer.close?.();}}
  private cancel(id:string,message:string){const l=this.leases.get(id);if(!l)return;this.leases.delete(id);l.device.send({type:'live.cancel',leaseId:l.id});l.owner.send({type:'live.ended',leaseId:l.id,message});}
  tick(){for(const [id,l]of this.leases)if(this.now()>=l.expires||l.pending&&this.now()>=l.pending.expires)this.cancel(id,'Hết thời hạn điều khiển; máy giữ tạm dừng');for(const [id,f]of this.frames)if(!f.some(v=>this.now()-v.at<=5000))this.frames.delete(id);for(const [id,c]of this.captures)if(this.now()-c.at>10000)this.captures.delete(id);}
  /** Caller authorizes watch against its device store before calling this method. */
- watch(peer:LivePeer,id:string){if(peer.role!=='admin')return;const previous=this.watchers.get(peer);if(previous&&previous!==id&&this.leases.get(previous)?.owner===peer)this.cancel(previous,'Đã chuyển thiết bị');this.watchers.set(peer,id);peer.send({type:'live.watching',deviceId:id,connected:this.devices.has(id)});}
+ watch(peer:LivePeer,id:string,binary=false){if(binary)this.binaryViewers.add(peer);else this.binaryViewers.delete(peer);if(peer.role!=='admin')return;const previous=this.watchers.get(peer);if(previous&&previous!==id&&this.leases.get(previous)?.owner===peer)this.cancel(previous,'Đã chuyển thiết bị');this.watchers.set(peer,id);peer.send({type:'live.watching',deviceId:id,connected:this.devices.has(id)});}
  message(peer:LivePeer,raw:unknown){
   this.tick();
   if(!raw||typeof raw!=='object')return;
@@ -44,9 +47,10 @@ export class LiveRelay {
   if(!device){this.error(peer,'Thiết bị chưa có kết nối trực tiếp');return;}
   if(m.type==='live.capture'){
    const pending=this.captures.get(deviceId);if(pending&&this.now()-pending.at<=10000)return;
-   if(this.now()-(this.captureAt.get(deviceId)??-Infinity)<1800)return;
+   const owned=this.leases.get(deviceId);const minimum=owned?.owner===peer&&owned.ready?500:1000;
+   if(this.now()-(this.captureAt.get(deviceId)??-Infinity)<minimum)return;
    this.captureAt.set(deviceId,this.now());
-   const capture={id:randomUUID(),at:this.now()};this.captures.set(deviceId,capture);device.send({type:'live.capture',requestId:capture.id});return;
+   const capture={id:randomUUID(),at:this.now()};this.captures.set(deviceId,capture);device.send({type:'live.capture',requestId:capture.id,binary:this.binaryViewers.has(peer),low:m.low===true});return;
   }
   if(m.type==='live.acquire'){
    const prior=this.leases.get(deviceId);if(prior){if(prior.owner===peer)peer.send({type:'live.lease',leaseId:prior.id,ready:prior.ready});else this.error(peer,'Thiết bị đang được điều khiển ở cửa sổ khác');return;}
@@ -66,6 +70,13 @@ export class LiveRelay {
    if(!frame||frame.id!==v.frameId||this.now()-frame.at>5000){this.error(peer,'Ảnh cũ hoặc đang ngoài game; hãy nhận ảnh mới');return;}
    lease.sequence=v.sequence;lease.pending={id:v.id,expires:this.now()+Math.max(10000,(v.duration??0)+4000)};device.send({...v,ttl:5000,width:frame.width,height:frame.height});
   }
+ }
+ binary(peer:LivePeer,bytes:Uint8Array){
+  if(peer.role!=='device'||this.devices.get(peer.id)!==peer)return;
+  let decoded;try{decoded=unpackFrame(bytes);}catch{return;}const {header:f,jpeg}=decoded,c=this.captures.get(peer.id);
+  if(!c||c.id!==f.requestId||this.now()-c.at>10000||!this.hasWatchers(peer.id))return;
+  this.captures.delete(peer.id);const previous=(this.frames.get(peer.id)??[]).filter(v=>this.now()-v.at<=5000&&v.width===f.width&&v.height===f.height&&v.game===f.game);this.frames.set(peer.id,[{id:f.frameId,at:this.now(),width:f.width,height:f.height,game:f.game},...previous].slice(0,4));
+  for(const [w,id]of this.watchers)if(id===peer.id){if(this.binaryViewers.has(w)&&w.sendBinary)w.sendBinary(bytes);else{const {imageWidth,imageHeight,limited,...legacy}=f;w.send({...legacy,jpeg:Buffer.from(jpeg).toString('base64')});}}
  }
  private fromDevice(peer:LivePeer,m:Record<string,unknown>){
   if(this.devices.get(peer.id)!==peer)return;

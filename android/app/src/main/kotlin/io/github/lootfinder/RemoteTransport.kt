@@ -24,6 +24,7 @@ internal class RemoteTransport(endpoint:String,private val credential:String="")
     private val client=OkHttpClient.Builder().connectTimeout(15,TimeUnit.SECONDS).readTimeout(90,TimeUnit.SECONDS)
         .callTimeout(95,TimeUnit.SECONDS).pingInterval(30,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
     @Volatile private var socket:WebSocket?=null
+    fun sendBinary(bytes:ByteArray)=socket?.let {if(it.queueSize()>600000)false else it.send(okio.ByteString.of(*bytes))}?:false
     fun sendLive(value:JSONObject)=socket?.send(value.toString())==true
     fun resetLive() {val previous=socket;socket=null;previous?.cancel()}
     private fun request(method:String,path:String,json:JSONObject?=null,binary:ByteArray?=null):Request {

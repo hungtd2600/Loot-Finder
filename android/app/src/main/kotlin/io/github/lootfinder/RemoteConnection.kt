@@ -46,6 +46,7 @@ internal class RemoteConnection(private val store:RemoteStore,private val snapsh
             sync()
         }
     }
+    fun sendBinary(bytes:ByteArray)=enabled&&transport?.sendBinary(bytes)==true
     fun sendLive(value:JSONObject)=enabled&&transport?.sendLive(value)==true
     fun submit(run:()->Unit) {io.execute(run)}
     private fun sync() {

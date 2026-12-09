@@ -59,6 +59,7 @@ internal object RemoteHub {
             secrets.clear();main.post(done)
         }
     }
+    fun sendBinary(bytes:ByteArray)=::connection.isInitialized&&connection.sendBinary(bytes)
     fun sendLive(value:JSONObject)=::connection.isInitialized&&connection.sendLive(value)
     private fun workspacePoll(context:Context) {val b=binding?:return;RemoteWorkspace.poll(context){RemoteTransport(b.getString("endpoint"),b.getString("credential"))}}
     fun pushSync(){main.post {if(::connection.isInitialized)connection.wake(reconnectLive=!RemoteManual.active())}}
@@ -155,7 +156,7 @@ internal object RemoteHub {
             .put("phase",if(running==null||desired()==RemoteDesired.PAUSED)"PAUSED" else saved.optString("phase",session.getString("phase","NAV")?:"NAV"))
             .put("desired",if(running==null)"PAUSED" else desired().name).put("completed",saved.optInt("completed",session.getInt("complete",0))).put("house",saved.optInt("house",session.getInt("house",0)))
             .put("configRevision",appliedRevision()).put("pendingRevision",db.meta("pending")?.let {runCatching {JSONObject(it).getLong("revision")}.getOrNull()}?:0)
-            .put("screenState",screen).put("configReady",configReady).put("apkVersion",AppUpdater.version(context)).put("apkVersionCode",AppUpdater.installed(context)).put("updateState",AppUpdater.state(context)).put("updateMessage",AppUpdater.status(context).take(500)).put("capabilities",JSONArray(listOf("wake","live","update","gestures-v2","text-v1","workspace-v1","resource-editor-v1"))).put("ready",missing.isEmpty()).put("missing",JSONArray(missing.take(100))).put("profiles",profiles).put("config",config).put("message",ScriptRunner.status.take(2000))
+            .put("screenState",screen).put("configReady",configReady).put("apkVersion",AppUpdater.version(context)).put("apkVersionCode",AppUpdater.installed(context)).put("updateState",AppUpdater.state(context)).put("updateMessage",AppUpdater.status(context).take(500)).put("capabilities",JSONArray(listOf("live-binary-v1","wake","live","update","gestures-v2","text-v1","workspace-v1","resource-editor-v1"))).put("ready",missing.isEmpty()).put("missing",JSONArray(missing.take(100))).put("profiles",profiles).put("config",config).put("message",ScriptRunner.status.take(2000))
     }
     private fun nullable(o:JSONObject,key:String)=if(o.isNull(key))null else o.optString(key).takeIf {it.isNotEmpty()}
     private fun receive(value:JSONObject) {
