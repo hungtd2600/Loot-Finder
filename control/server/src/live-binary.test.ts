@@ -8,12 +8,12 @@ const jpeg=new Uint8Array([255,216,0,0,255,217]);
 const header=()=>({type:'live.frame',requestId:randomUUID(),frameId:randomUUID(),width:2560,height:1600,imageWidth:960,imageHeight:600,game:false});
 test('binary validates envelope, metadata, JPEG and payload limits',()=>{const h=header(),packet=packFrame(h,jpeg);assert.deepEqual(unpackFrame(packet).header,h);for(const bad of [packet.slice(0,10),new Uint8Array(526345),packet.map((v,i)=>i===0?0:v),packet.slice(0,-1)])assert.throws(()=>unpackFrame(bad));assert.throws(()=>packFrame({...h,width:0},jpeg));assert.throws(()=>packFrame(h,new Uint8Array(524289)));});
 test('binary source/request/expiry, single flight, backward compatibility and manual pacing',()=>{
- let time=1000;const relay=new LiveRelay(()=>time),sent:any[]=[],binary:Uint8Array[]=[],legacy:any[]=[];
- const device:LivePeer={role:'device',id:'qa',send:m=>sent.push(m)},admin:LivePeer={role:'admin',id:'owner',send:()=>{},sendBinary:b=>{binary.push(b);return true;}},old:LivePeer={role:'admin',id:'owner',send:m=>legacy.push(m)};
+ let time=1000;const relay=new LiveRelay(()=>time),sent:any[]=[],binary:Uint8Array[]=[],legacy:any[]=[],adminMessages:any[]=[];
+ const device:LivePeer={role:'device',id:'qa',send:m=>sent.push(m)},admin:LivePeer={role:'admin',id:'owner',send:m=>adminMessages.push(m),sendBinary:b=>{binary.push(b);return true;}},old:LivePeer={role:'admin',id:'owner',send:m=>legacy.push(m)};
  relay.attach(device);relay.watch(admin,'qa',true);relay.watch(old,'qa');relay.message(admin,{type:'live.capture'});const request=sent.at(-1);relay.message(admin,{type:'live.capture'});assert.equal(sent.length,1);
  const h={...header(),requestId:request.requestId},packet=packFrame(h,jpeg);
  relay.binary({...device},packet);relay.binary(device,packFrame({...h,requestId:randomUUID()},jpeg));assert.equal(binary.length,0);relay.binary(device,packet);assert.equal(binary.length,1);assert.equal(legacy.at(-1).jpeg,Buffer.from(jpeg).toString('base64'));relay.binary(device,packet);assert.equal(binary.length,1);
- time+=500;relay.message(admin,{type:'live.capture'});assert.equal(sent.length,1);
+ time+=500;relay.message(admin,{type:'live.capture'});assert.equal(sent.length,1);assert.equal(adminMessages.at(-1).type,'live.deferred');assert.equal(adminMessages.at(-1).retryAfter,550);
  relay.message(admin,{type:'live.acquire'});const leaseId=sent.at(-1).leaseId;relay.message(device,{type:'live.ready',leaseId,ok:true});relay.message(admin,{type:'live.capture'});assert.equal(sent.at(-1).type,'live.capture');const count=sent.length;
  time+=500;relay.message(admin,{type:'live.capture'});assert.equal(sent.length,count);time+=10001;relay.binary(device,packFrame({...header(),requestId:sent.at(-1).requestId},jpeg));assert.equal(binary.length,1);
  relay.revoke('qa');relay.message(admin,{type:'live.capture'});assert.equal(sent.filter(m=>m.type==='live.capture').length,2);

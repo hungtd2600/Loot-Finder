@@ -150,7 +150,11 @@ class GestureService : AccessibilityService() {
             if(wait>0){main.postDelayed({drainScreenshots()},wait);return}
             val callbacks=screenshotWaiters.toList();screenshotWaiters.clear();screenshotBusy=true
             screenshotNext=SystemClock.uptimeMillis()+400
-            rawSnapshot {bitmap,error ->
+            var completed=false
+            var timeout:Runnable?=null
+            fun finish(bitmap:android.graphics.Bitmap?,error:String?) {
+                if(completed){bitmap?.recycle();return}
+                completed=true;timeout?.let {main.removeCallbacks(it)}
                 screenshotBusy=false
                 callbacks.forEachIndexed {index,callback ->
                     val owned=if(index==callbacks.lastIndex)bitmap else bitmap?.copy(android.graphics.Bitmap.Config.ARGB_8888,false)
@@ -158,6 +162,9 @@ class GestureService : AccessibilityService() {
                 }
                 drainScreenshots()
             }
+            timeout=Runnable {android.util.Log.w("LootRemote","Screenshot callback timeout");finish(null,"Android không trả ảnh trong 6 giây")}
+            main.postDelayed(timeout,6000)
+            rawSnapshot {bitmap,error -> finish(bitmap,error)}
         }
         private fun rawSnapshot(done: (android.graphics.Bitmap?, String?) -> Unit) {
             main.post {

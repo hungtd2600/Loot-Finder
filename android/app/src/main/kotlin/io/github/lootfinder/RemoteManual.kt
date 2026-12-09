@@ -38,9 +38,10 @@ internal class ManualFrames {
 /** Main-thread owner of manual input. Disconnect never means 'resume farming'. */
 internal object RemoteManual {
     private val main=Handler(Looper.getMainLooper())
-    private val images=Executors.newSingleThreadExecutor {r->Thread(r,"LootLiveImage").apply {isDaemon=true}}
+    private val images=Executors.newSingleThreadExecutor {r->Thread({android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);r.run()},"LootLiveImage").apply {isDaemon=true}}
     private var lease:ManualLease?=null
     private var captureBusy=false
+    private var captureEpoch=0L
     private val frames=ManualFrames()
     private var width=0
     private var height=0
@@ -90,7 +91,11 @@ internal object RemoteManual {
         if(captureBusy||runCatching {UUID.fromString(requestId)}.isFailure)return
         if(WakeActivity.screenState(context)!="AWAKE") {send("live.error"){put("message","Màn hình đang tắt; cần bật lại trước khi lấy ảnh")};return}
         captureBusy=true
+        val epoch=++captureEpoch
+        android.util.Log.d("LootLive","Capture $requestId binary=$binary low=$low")
+        main.postDelayed({if(captureBusy&&captureEpoch==epoch){captureEpoch++;captureBusy=false;android.util.Log.w("LootLive","Capture timeout $requestId");send("live.error"){put("message","Quá hạn xử lý ảnh; đang thử lại")}}},8000)
         GestureService.snapshot {bitmap,error ->
+            if(captureEpoch!=epoch){bitmap?.recycle();return@snapshot}
             if(bitmap==null){captureBusy=false;send("live.error"){put("message",error?:"Không chụp được màn hình")};return@snapshot}
             val id=UUID.randomUUID().toString();val at=now();val game=GestureService.inGame;val w=bitmap.width;val h=bitmap.height
             val focus=if(active())GestureService.focusToken else null
@@ -108,6 +113,7 @@ internal object RemoteManual {
                 }
                 bitmap.recycle()
                 main.post {
+                    if(captureEpoch!=epoch)return@post
                     captureBusy=false
                     result.onSuccess {bytes->
                         if(bytes.size>512*1024)return@onSuccess
@@ -115,7 +121,7 @@ internal object RemoteManual {
                         if(battle.first&&captureLease!=null&&lease===captureLease&&captureLease.ready&&valid(captureLease))RemoteHub.noteManualBattle()
                         if(binary){
                             val header=JSONObject().put("type","live.frame").put("requestId",requestId).put("frameId",id).put("width",w).put("height",h).put("imageWidth",iw).put("imageHeight",ih).put("game",game).put("limited",limited).toString().toByteArray(Charsets.UTF_8)
-                            val packet=ByteBuffer.allocate(8+header.size+bytes.size).putInt(0x4c465231).putInt(header.size).put(header).put(bytes).array();RemoteHub.sendBinary(packet)
+                            val packet=ByteBuffer.allocate(8+header.size+bytes.size).putInt(0x4c465231).putInt(header.size).put(header).put(bytes).array();val sent=RemoteHub.sendBinary(packet);android.util.Log.d("LootLive","Frame $requestId bytes=${bytes.size} sent=$sent")
                         }else send("live.frame"){put("requestId",requestId);put("frameId",id);put("width",w);put("height",h);put("game",game);put("jpeg",Base64.encodeToString(bytes,Base64.NO_WRAP))}
                     }.onFailure {send("live.error"){put("message","Không xử lý được ảnh")}}
                 }
