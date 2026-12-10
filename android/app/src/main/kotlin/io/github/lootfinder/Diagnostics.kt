@@ -28,7 +28,7 @@ internal object Diagnostics {
     fun checkpoint(context:Context,bitmap:Bitmap?,session:String,house:Int,phase:String,config:JSONObject,reason:String?=null,frameAt:Long=0):String {
         val at=System.currentTimeMillis();val id=UUID.randomUUID().toString()
         val root=File(context.filesDir,if(reason==null)"workspace/battles/$session-$house" else "workspace/errors/$id")
-        val manifest=JSONObject().put("format","loot-diagnostic-v2").put("version",2).put("id",id).put("at",at).put("sessionId",session).put("house",house).put("phase",phase).put("reason",reason?:"Checkpoint $phase").put("effectiveConfig",config).put("frameAt",frameAt).put("frameAgeMs",if(frameAt>0)at-frameAt else -1).put("evidence",if(frameAt<=0)"missing" else if(at-frameAt>5000)"stale" else "recent").put("certainty","observed symptom; cause requires evidence").put("quantityVerified",false)
+        val manifest=JSONObject().put("format","loot-diagnostic-v2").put("version",2).put("id",id).put("at",at).put("sessionId",session).put("house",house).put("phase",phase).put("reason",reason?:"Checkpoint $phase").put("effectiveConfig",config).put("frameAt",frameAt).put("frameAgeMs",if(frameAt>0)at-frameAt else -1).put("evidence",if(frameAt<=0)"missing" else if(at-frameAt>5000)"stale" else "recent").put("certainty","observed symptom; cause requires evidence").put("quantityVerified",false).put("reasonCode",DiagnosticRules.code(reason?:"Checkpoint",phase)).put("stepKey","$phase:${config.optInt("unitIndex",-1)}")
         val text=trace(session,house)
         if(reason!=null)tails[root.path]=Triple(session,house,at+30000)
         val acquired=bitmap!=null&&slots.tryAcquire()
@@ -46,7 +46,7 @@ internal object Diagnostics {
                     val areas=config.optJSONObject("resource")?.optJSONArray("areas")
                     val crops=JSONArray()
                     if(areas!=null)repeat(minOf(areas.length(),4)){n->val a=areas.getJSONArray(n);saveCrop(root,owned,Rect(a.getInt(0),a.getInt(1),a.getInt(2),a.getInt(3)),"resource-$n",crops);if(n<3)saveCrop(root,owned,Rect(a.getInt(0),a.getInt(1),a.getInt(2)+a.getInt(3)-a.getInt(1),a.getInt(3)),"ocr-$n",crops)}
-                    config.optJSONObject("config")?.optJSONArray("anchors")?.let {a->repeat(a.length()){n->val anchor=a.getJSONObject(n);val parts=anchor.getString("region").split(':');if(parts.size==5)runCatching {saveCrop(root,owned,Rect(parts[1].toInt(),parts[2].toInt(),parts[3].toInt(),parts[4].toInt()),"anchor-${anchor.getString("key")}",crops)}}}
+                    config.optJSONObject("config")?.optJSONArray("anchors")?.let {a->repeat(a.length()){n->val anchor=a.getJSONObject(n);val parts=anchor.getString("region").split(':');if(parts.size==5)runCatching {saveCrop(root,owned,Rect(parts[1].toInt(),parts[2].toInt(),parts[3].toInt(),parts[4].toInt()),"anchor-${anchor.getString("key").replace(Regex("[^A-Za-z0-9_-]"),"_").take(100)}",crops)}}}
                     config.optJSONObject("config")?.optJSONArray("units")?.let {units->val n=config.optInt("unitIndex",-1);if(n in 0 until units.length()){val u=units.getJSONObject(n);val src=u.getJSONArray("source");saveCrop(root,owned,Rect(src.getInt(0)-80,src.getInt(1)-100,src.getInt(0)+80,src.getInt(1)+90),"unit-$n",crops)}}
                     manifest.put("crops",crops);File(root,"failure.json").writeText(manifest.toString())
                 }
