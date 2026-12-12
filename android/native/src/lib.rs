@@ -1,4 +1,6 @@
 mod digits;
+#[cfg(any(target_os = "android", test))]
+mod rewards;
 mod image;
 #[cfg(any(target_os = "android", test))]
 mod screens;

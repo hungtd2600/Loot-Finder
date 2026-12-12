@@ -1,0 +1,78 @@
+package io.github.lootfinder
+
+import java.io.File
+import java.nio.ByteBuffer
+import javax.imageio.ImageIO
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+class StarChestTest {
+    private fun screen(n:Int)=StarChest.Screen(n,ScriptPoint(1152,720))
+    @Test fun claimIsSeparateFromTheFourChestTaps() {
+        val c=ChestController()
+        val claim=screen(4).copy(claim=true)
+        val stages=listOf(claim,screen(4),screen(3),screen(2),screen(1),screen(0))
+        stages.forEachIndexed { i,stage ->
+            assertEquals(ChestController.Action.WAIT,c.observe(stage,i*1500L))
+            assertEquals(ChestController.Action.TAP,c.observe(stage,i*1500L+600))
+        }
+    }
+
+    @Test fun replayStarPayoutBeforeChest(){
+        val dir=File("../../.toolchain")
+        val originals=listOf("chest-star-claim.png","run3-201443.jpg","run3-201435.jpg","run3-201432.jpg")
+        assumeTrue(originals.all{File(dir,it).isFile})
+        for((i,file) in originals.withIndex()){
+            val img=ImageIO.read(File(dir,file))
+            val w=img.width;val h=img.height
+            val b=ByteBuffer.allocate(w*h*4)
+            for(c in img.getRGB(0,0,w,h,null,0,w))b.putInt(c shl 8)
+            val screen=StarChest.detect(b,w,h,w*4)
+            if(i>=2)assertNull(file,screen) else {
+                assertTrue(file,screen?.claim==true)
+                assertTrue(screen!!.target.y in h*76/100..h*81/100)
+            }
+        }
+    }
+
+    @Test fun resumePartialChestAndThenAnother(){
+        val c=ChestController()
+        var time=10000L
+        for(n in listOf(2,1,0,4,3,2,1,0)){
+            assertEquals(ChestController.Action.WAIT,c.observe(screen(n),time))
+            assertEquals(ChestController.Action.TAP,c.observe(screen(n),time+650))
+            assertEquals(ChestController.Action.WAIT,c.observe(screen(n),time+1300))
+            time+=1950
+        }
+        assertEquals(ChestController.Action.WAIT,c.observe(null,time+1000))
+        assertEquals(ChestController.Action.CLEAR,c.observe(null,time+2000))
+    }
+
+    @Test fun staleFramesNeverCauseATapBurst(){
+        val c=ChestController()
+        val actions=(0..42).map {c.observe(screen(3),it*500L)}
+        assertEquals(2,actions.count {it==ChestController.Action.TAP})
+        assertEquals(ChestController.Action.TIMEOUT,actions.last())
+        assertEquals(ChestController.Action.CLEAR,ChestController().observe(null,0))
+    }
+
+    @Test fun replayTabletChest(){
+        val dir=File("../../.toolchain")
+        assumeTrue(File(dir,"chest-initial.png").exists())
+        val cases=mapOf("initial" to 4,"1" to 3,"2" to 2,"3" to 1,"4" to null,"reward" to 0,"after" to null)
+        for((name,expected) in cases) {
+            val img=ImageIO.read(File(dir,"chest-$name.png"))
+            val w=img.width;val h=img.height
+            val b=ByteBuffer.allocate(w*h*4)
+            for(c in img.getRGB(0,0,w,h,null,0,w))b.putInt(c shl 8)
+            val found=StarChest.detect(b,w,h,w*4)
+            println("$name => $found")
+            assertEquals(name,expected,found?.remaining)
+            if(expected==0)assertTrue(found!!.target.x in 1000..1250 && found.target.y in 1140..1220)
+        }
+        dir.listFiles()?.filter {it.name.startsWith("reward") && it.extension=="rgba" && it.length()==2304L*1440*4}?.forEach {
+            assertNull(it.name,StarChest.detect(ByteBuffer.wrap(it.readBytes()),2304,1440,9216))
+        }
+    }
+}

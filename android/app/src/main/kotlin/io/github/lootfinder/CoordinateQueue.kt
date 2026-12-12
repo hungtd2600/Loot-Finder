@@ -8,6 +8,14 @@ internal class CoordinateQueue(units:List<ScriptUnit>) {
         else -> List(if(u.kind==0) u.amount else 1) {CoordinateDrop(u,requireNotNull(u.a),ordinal=it+1)}
     }}
     var cursor=0;private set
+    private var retried=-1
+    fun retryInterruptedSpell(drop:CoordinateDrop):Boolean {
+        val last=cursor-1
+        if(drop.unit.kind!=2 || last<=retried || drops.getOrNull(last)!==drop)return false
+        retried=last
+        cursor=last
+        return true
+    }
     private val skills=mutableListOf<DueSkill>()
     val current get()=drops.getOrNull(cursor)
     val done get()=current==null && skills.isEmpty()

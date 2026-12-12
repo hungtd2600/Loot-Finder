@@ -79,6 +79,18 @@ pub extern "system" fn Java_io_github_lootfinder_Native_buttonModel(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_lootfinder_Native_detectReward(
+    env: JNIEnv, _class: JClass, rgba: JByteBuffer, width: jint, height: jint, stride: jint,
+) -> jintArray {
+    (|| {
+        let values = crate::rewards::detect(&frame(&env,&rgba,width,height,stride)?)?;
+        let out = env.new_int_array(values.len() as i32).ok()?;
+        env.set_int_array_region(&out, 0, &values).ok()?;
+        Some(out.into_raw())
+    })().unwrap_or(null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_lootfinder_Native_findSample(
     env: JNIEnv,
     _class: JClass,

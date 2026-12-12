@@ -45,6 +45,15 @@ internal object Diagnostics {
                     File(root,"frame.png").outputStream().use {owned.compress(Bitmap.CompressFormat.PNG,100,it)}
                     val areas=config.optJSONObject("resource")?.optJSONArray("areas")
                     val crops=JSONArray()
+                    config.optJSONArray("reward")?.let { board ->
+                        val scale=minOf(owned.width/1040f,owned.height/650f)
+                        repeat(3) { i ->
+                            val x=board.getInt(2+4*i);val y=board.getInt(3+4*i)
+                            fun box(l:Int,t:Int,r:Int,b:Int)=Rect(x+(scale*l).toInt(),y+(scale*t).toInt(),x+(scale*r).toInt(),y+(scale*b).toInt())
+                            saveCrop(root,owned,box(-105,-160,105,160),"reward-$i",crops)
+                            saveCrop(root,owned,box(28,-155,104,-65),"thumb-$i",crops)
+                        }
+                    }
                     if(areas!=null)repeat(minOf(areas.length(),4)){n->val a=areas.getJSONArray(n);saveCrop(root,owned,Rect(a.getInt(0),a.getInt(1),a.getInt(2),a.getInt(3)),"resource-$n",crops);if(n<3)saveCrop(root,owned,Rect(a.getInt(0),a.getInt(1),a.getInt(2)+a.getInt(3)-a.getInt(1),a.getInt(3)),"ocr-$n",crops)}
                     config.optJSONObject("config")?.optJSONArray("anchors")?.let {a->repeat(a.length()){n->val anchor=a.getJSONObject(n);val parts=anchor.getString("region").split(':');if(parts.size==5)runCatching {saveCrop(root,owned,Rect(parts[1].toInt(),parts[2].toInt(),parts[3].toInt(),parts[4].toInt()),"anchor-${anchor.getString("key").replace(Regex("[^A-Za-z0-9_-]"),"_").take(100)}",crops)}}}
                     config.optJSONObject("config")?.optJSONArray("units")?.let {units->val n=config.optInt("unitIndex",-1);if(n in 0 until units.length()){val u=units.getJSONObject(n);val src=u.getJSONArray("source");saveCrop(root,owned,Rect(src.getInt(0)-80,src.getInt(1)-100,src.getInt(0)+80,src.getInt(1)+90),"unit-$n",crops)}}

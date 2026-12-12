@@ -1,0 +1,121 @@
+package io.github.lootfinder
+
+import java.nio.ByteBuffer
+import kotlin.math.roundToInt
+
+/** The four tokens below the chest turn dark from left to right. The
+ * background and tokens remain independent of the item or chest rarity. */
+internal object StarChest {
+    data class Screen(val remaining:Int, val target:ScriptPoint, val claim:Boolean=false)
+    private val stars=intArrayOf(301,411,521,630,740)
+    private val tokens=intArrayOf(446,491,538,583)
+    private val scales=floatArrayOf(1f,0.98f,1.02f,0.96f,1.04f,0.94f,1.06f)
+    fun detect(pixels:ByteBuffer,w:Int,h:Int,stride:Int):Screen? {
+        if(w<h || h<300)return null
+        val base=minOf(w/1040f,h/650f)
+        for(factor in scales) {
+            val scale=base*factor
+            fun x(a:Int)=(w/2f+(a-520)*scale).roundToInt()
+            fun y(b:Int)=(h/2f+(b-325)*scale).roundToInt()
+            fun rgb(a:Int,b:Int):Int {
+                val at=y(b)*stride+x(a)*4
+                return ((pixels.get(at).toInt() and 255) shl 16) or
+                    ((pixels.get(at+1).toInt() and 255) shl 8) or (pixels.get(at+2).toInt() and 255)
+            }
+            fun wood(a:Int,b:Int):Boolean {
+                val c=rgb(a,b)
+                val r=c shr 16; val g=(c shr 8) and 255; val blue=c and 255
+                return r>110 && r-g in 25..115 && g-blue in 23..123
+            }
+            fun green(a:Int,b:Int):Boolean {
+                val c=rgb(a,b)
+                val r=c shr 16;val g=(c shr 8) and 255;val blue=c and 255
+                return g>167 && g-r>24 && g-blue>60
+            }
+            // Before the chest there can be a separate five-star payout
+            // modal. Require five distinct stars, the gold panel and button.
+            fun white(a:Int,b:Int):Boolean {
+                val c=rgb(a,b)
+                return c shr 16>225 && (c and 255)>215 && (c shr 8 and 255)>225
+            }
+            if(green(450,491) && green(585,491) && green(475,535) && green(586,535)
+                && wood(399,515) && wood(650,510)
+                && stars.all { white(it,210) && white(it-12,205) && white(it+12,205) && !white(it+54,210) }
+                && (510..570 step 2).count {white(it,510)}>=5) {
+                return Screen(4,ScriptPoint(x(540),y(512)),claim=true)
+            }
+            if(!wood(375,385) || !wood(676,389))continue
+            // The result is a separate scene. Match the platter, green
+            // button edges and white lettering, never the reward item.
+            if(wood(318,366) && wood(705,358)) {
+                for(cy in 496..583 step 3) {
+                    if(!green(450,cy+16) || !green(565,cy+16) ||
+                        !green(440,cy-16) || !green(576,cy-16))continue
+                    if(green(407,cy) || green(614,cy))continue
+                    var lettering=0
+                    for(i in 462..556 step 3)for(j in -8..8 step 2){
+                        if(white(i,cy+j))lettering++
+                    }
+                    if(lettering>=32)return Screen(0,ScriptPoint(x(510),y(cy)))
+                }
+            }
+            // Purple bowl at the right and pancake topping at the left.
+            val bowl=rgb(946,288)
+            val jam=rgb(150,387)
+            if((bowl and 255)<95 || (bowl and 255)-(bowl shr 8 and 255)<30 ||
+                (jam shr 16)-(jam shr 8 and 255)<35 || (jam and 255)<40)continue
+            var available=0
+            var valid=true
+            for(cx in tokens){
+                var gold=0
+                var dark=0
+                for(i in -4..4 step 2)for(j in -4..4 step 2){
+                    val c=rgb(cx+i,524+j)
+                    val r=c shr 16;val g=(c shr 8) and 255
+                    if(r>120 && g>78 && g-(c and 255)>40)gold++
+                    if(r<68 && g<55)dark++
+                }
+                if(gold>=17)available++
+                else if(dark<17 || available>0){valid=false;break}
+            }
+            if(valid && available>0)return Screen(available,ScriptPoint(w/2,h/2))
+        }
+        return null
+    }
+}
+
+internal class ChestController {
+    enum class Action { CLEAR, WAIT, TAP, TIMEOUT }
+    private var previous=-1
+    private var lastTap=-1
+    private var sentAt=0L
+    private var attempts=0
+    private var start=-1L
+    private var absent=0
+    val active get()=start>=0
+    fun observe(screen:StarChest.Screen?,now:Long):Action {
+        if(screen==null){
+            previous=-1
+            if(!active)return Action.CLEAR
+            if(now-sentAt<2200 || ++absent<2)return Action.WAIT
+            start=-1;lastTap=-1;attempts=0
+            return Action.CLEAR
+        }
+        val stage=if(screen.claim)5 else screen.remaining
+        absent=0
+        if(!active){start=now;sentAt=now}
+        if(now-start>=20000)return Action.TIMEOUT
+        val stable=previous==stage
+        previous=stage
+        if(!stable)return Action.WAIT
+        if(lastTap==stage){
+            if(attempts>=2 || now-sentAt<2500)return Action.WAIT
+        }else{
+            if(lastTap>0 && stage>lastTap)return Action.WAIT
+            attempts=0
+            start=now
+        }
+        lastTap=stage;sentAt=now;attempts++
+        return Action.TAP
+    }
+}

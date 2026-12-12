@@ -5,6 +5,7 @@ import java.nio.ByteBuffer
 internal object Native {
     const val DIGIT_RECORD = 218
     const val BUTTON_BYTES = 864
+    @JvmStatic external fun detectReward(rgba: ByteBuffer, width: Int, height: Int, stride: Int): IntArray?
 
     init {
         System.loadLibrary("loot_finder")

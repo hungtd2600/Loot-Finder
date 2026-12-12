@@ -4,6 +4,21 @@ import org.junit.Test
 class CoordinateQueueTest {
  private val p=ScriptPoint(10,20)
  private fun u(kind:Int=0)=ScriptUnit("U",kind,byteArrayOf(),p,a=p,b=p)
+ @Test fun retriesOnlyTheLastInterruptedSpellOnceEvenAtEnd() {
+  val q=CoordinateQueue(listOf(u(),u(2).copy(targets=MutableList(3){ScriptTarget(ScriptPoint(it,30))})))
+  q.completed(0,true)
+  assertFalse(q.retryInterruptedSpell(q.drops[0]))
+  q.completed(1,true);q.completed(2,true)
+  assertFalse(q.retryInterruptedSpell(q.drops[1]))
+  assertTrue(q.retryInterruptedSpell(q.drops[2]))
+  assertEquals(2,q.current!!.ordinal)
+  q.completed(3,true)
+  assertFalse(q.retryInterruptedSpell(q.drops[2]))
+  q.completed(4,true)
+  assertTrue(q.retryInterruptedSpell(q.drops[3]))
+  q.completed(5,true)
+  assertTrue(q.done)
+ }
  @Test fun pointUsesConfiguredTapCountWithoutModels() {
   val q=CoordinateQueue(listOf(u().copy(amount=30)));assertEquals(30,q.drops.size)
   repeat(30) {q.completed(it.toLong(),true)};assertTrue(q.done)

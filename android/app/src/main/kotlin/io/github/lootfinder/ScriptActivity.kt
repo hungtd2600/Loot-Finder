@@ -363,19 +363,31 @@ class ScriptActivity : Activity() {
         val speed=field("Tốc độ 50–200%",deviceSpeed.percent,root)
         val speedButton=Switch(this).apply {text="Bấm nút 1x sau khi thả phép";setTextColor(ink);isChecked=RunSettings(this@ScriptActivity,config.profileId).useSpeed};root.addView(speedButton)
         speedButton.setOnCheckedChangeListener {_,checked->RunSettings(this,config.profileId).saveSpeed(checked)}
+        val events=getSharedPreferences("device_events",MODE_PRIVATE)
+        root.addView(Switch(this).apply {
+            text="Tự chọn phần thưởng sự kiện 👍 · mọi hồ sơ trên máy"
+            setTextColor(ink)
+            isChecked=events.getBoolean("rewards",false)
+            setOnCheckedChangeListener { _,enabled -> events.edit().putBoolean("rewards",enabled).apply() }
+        })
         root.addView(label("Vuốt lên / sang trái cho quân / xuống cho phép"))
         root.addView(label("Vuốt lên"));val up=field("Lên",config.up,root)
         root.addView(label("Vuốt trái"));val left=field("Trái",config.left,root)
         root.addView(label("Vuốt xuống"));val down=field("Xuống",config.down,root)
+        root.addView(label("Quay lại thả lính thưởng · 0 = tự đảo cú vuốt xuống (px)"))
+        val returnPan=field("Vuốt ngược",events.getInt("returnPan",-1).coerceAtLeast(0),root)
         root.addView(label("Chờ sau vuốt và thời hạn đọc tài nguyên (ms)"))
         root.addView(label("Chờ ổn định"));val settle=field("Ổn định",config.settle,root)
         root.addView(label("Thời hạn đọc"));val read=field("Đọc",config.readTimeout,root)
         root.addView(button("Lưu") {
             val percent=speed.text.toString().toIntOrNull()
+            val pan=returnPan.text.toString().toIntOrNull()
+            if(pan==null || pan !in 0..(config.size.y*3/4-config.size.y/3)){message("Khoảng vuốt ngược vượt khung ảnh");return@button}
             if(percent==null || percent !in 50..200) {message("Tốc độ thiết bị từ 50 đến 200%");return@button}
             val values=listOf(up,left,down,settle,read).map { it.text.toString().toIntOrNull() }
             if(values.any { it==null }) {message("Nhập số nguyên hợp lệ");return@button}
             if(values[0]!! !in 0 until config.size.y || values[1]!! !in 0 until config.size.x || values[2]!! !in 0 until config.size.y || values[3]!! !in 500..30000 || values[4]!! !in 3000..60000) {message("Camera trong khung ảnh, chờ 500–30000 ms, đọc 3000–60000 ms");return@button}
+            events.edit().putInt("returnPan",if(pan==0)-1 else pan).apply()
             config.up=values[0]!!;config.left=values[1]!!;config.down=values[2]!!;config.settle=values[3]!!;config.readTimeout=values[4]!!;config.save();deviceSpeed.save(percent);home()
         });show(scroll(root))
     }
