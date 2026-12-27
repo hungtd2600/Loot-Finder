@@ -170,7 +170,11 @@ class ScriptActivity : Activity() {
         root.addView(button(if(missing.isEmpty()) "Bắt đầu tìm" else "Còn ${missing.size} mục cần thiết lập") {
             if(AppUpdater.blocksRun(this)){message("Mở Cập nhật ứng dụng để hoàn tất hoặc hủy yêu cầu cập nhật trước.");return@button}
             if (ScriptRunner.current != null) { message("Đang có phiên chạy. Hãy Dừng trước."); return@button }
-            if (!GestureService.connected) { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)); return@button }
+            if (!GestureService.connected) {
+                if(GestureService.disabled(this)) startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                else message(GestureService.unavailable(this))
+                return@button
+            }
             if (missing.isNotEmpty()) {
                 AlertDialog.Builder(this).setTitle("Chọn mục cần bổ sung").setItems(missing.toTypedArray()) {_,i ->
                     val item=missing[i]
@@ -254,11 +258,10 @@ class ScriptActivity : Activity() {
         enter("anchors")
         val root=column(); root.addView(button("‹ Trang chính") { leave("home") })
         root.addView(label("Điểm nút · chạm trên ảnh để đặt",24f))
-        for(a in config.anchors) root.addView(button("${if(a.confirmed) "✓" else "○"} ${a.label} · ${a.point.x}, ${a.point.y}") {
-            AlertDialog.Builder(this).setTitle(a.label).setItems(arrayOf("Đặt điểm chạm","Sửa vùng nhận diện","Kiểm tra ảnh thứ hai")) {_,i->when(i) {
+        for(a in config.anchors) root.addView(button("${if(a.model.size==Native.BUTTON_BYTES) "✓" else "○"} ${a.label} · ${a.point.x}, ${a.point.y}") {
+            AlertDialog.Builder(this).setTitle(a.label).setItems(arrayOf("Đặt điểm chạm","Sửa vùng nhận diện")) {_,i->when(i) {
                 0->if(SampleImages(this).contains(a.region.imageId)) editImage("anchor:${a.key}",a.region.imageId) else chooseImage("anchor:${a.key}")
                 1->if(SampleImages(this).contains(a.region.imageId)) editImage("replaceanchor:${a.key}",a.region.imageId) else chooseImage("replaceanchor:${a.key}")
-                2->chooseImage("verifyanchor:${a.key}")
             }}.show()
         })
         for((key,name) in listOf("BATTLE" to "Chiến đấu", "FIND" to "Tìm trận đấu", "ATTACK" to "Tấn công", "PREVIEW" to "Mốc màn xem nhà", "NEXT" to "Tiếp theo", "ACTIVE" to "Kết thúc trận chiến", "SURRENDER" to "Đầu hàng", "RETURN" to "Về làng", "SPEED" to "1x", "COOLDOWN" to "Có thể tấn công sau", "SEARCH_ERROR" to "Không thể tấn công làng này", "ERROR_RETURN" to "Về làng ở màn báo lỗi")) {
@@ -396,7 +399,7 @@ class ScriptActivity : Activity() {
         AlertDialog.Builder(this).setItems(arrayOf("Chụp trong game","Nhập từ Thư viện")) { _,i ->
             if(i==1) startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),81)
             else {
-                if(!GestureService.connected) {message("Bật trợ năng Loot Finder trước");return@setItems}
+                if(!GestureService.connected) {message(GestureService.unavailable(this));return@setItems}
                 packageManager.getLaunchIntentForPackage(GestureService.GAME)?.let { startActivity(it) }
                 main.postDelayed({ GestureService.sampleButton({
                     main.postDelayed({ GestureService.snapshot { image,error ->
@@ -481,17 +484,17 @@ class ScriptActivity : Activity() {
                 val model=Native.buttonModel(pixels,image.width,image.height,image.rowBytes,rect.toNativeBounds()) ?: return@button message("Khung mẫu chưa hợp lệ")
                 if(replacement!=null) {
                     val i=key.substringAfter(':').toInt()
-                    config.units[i]=replacement.copy(model=model,sample=SampleRegion(imageId,rect),confirmed=false,verifiedImage=null)
+                    config.units[i]=replacement.copy(model=model,sample=SampleRegion(imageId,rect),confirmed=true,verifiedImage=null)
                     ScriptLibrary(this,config.size).save(config.units[i])
                 } else if(key=="newunit") {
                     val text=name.text.toString().trim();if(text.isEmpty()) return@button message("Nhập tên mục")
-                    config.units.add(ScriptUnit(text,kind.selectedItemPosition,model,ScriptPoint(rect.centerX(),rect.centerY()),image=imageId,sample=SampleRegion(imageId,rect),sampleId=java.util.UUID.randomUUID().toString(),confirmed=false))
+                    config.units.add(ScriptUnit(text,kind.selectedItemPosition,model,ScriptPoint(rect.centerX(),rect.centerY()),image=imageId,sample=SampleRegion(imageId,rect),sampleId=java.util.UUID.randomUUID().toString(),confirmed=true))
                     ScriptLibrary(this,config.size).save(config.units.last())
                 } else if(replacementAnchor!=null) {
-                    config.anchors[config.anchors.indexOf(replacementAnchor)]=replacementAnchor.copy(region=SampleRegion(imageId,rect),model=model,confirmed=false,verifiedImage=null)
+                    config.anchors[config.anchors.indexOf(replacementAnchor)]=replacementAnchor.copy(region=SampleRegion(imageId,rect),model=model,confirmed=true,verifiedImage=null)
                 } else {
                     val parts=key.split(':',limit=3)
-                    config.anchors.add(ScriptAnchor(parts[1],parts[2],SampleRegion(imageId,rect),model,ScriptPoint(rect.centerX(),rect.centerY()),false))
+                    config.anchors.add(ScriptAnchor(parts[1],parts[2],SampleRegion(imageId,rect),model,ScriptPoint(rect.centerX(),rect.centerY()),true))
                 }
             } else if(key.startsWith("extrasource:")) {
                 val u=config.units[key.substringAfter(':').toInt()]
@@ -514,7 +517,6 @@ class ScriptActivity : Activity() {
                 message("Đã lấy vùng nhận diện. Chạm nút đóng/OK trên ảnh rồi Lưu và xác nhận.")
             } else if(unit!=null) editUnit(config.units.indexOf(unit)) else if(key=="newunit") units() else anchors()
         })
-        if(anchor!=null) controls.addView(button("Kiểm tra trên ảnh thứ hai") {chooseImage("verifyanchor:${anchor.key}")})
         controls.addView(button("Hủy") {leave(parentRoute())})
         if(resources.configuration.screenWidthDp>=600 && resources.configuration.screenWidthDp>resources.configuration.screenHeightDp) {
             root.orientation=LinearLayout.HORIZONTAL;root.addView(view,LinearLayout.LayoutParams(0,-1,1f));root.addView(scroll(controls),LinearLayout.LayoutParams(dp(300),-1))
@@ -623,33 +625,22 @@ class ScriptActivity : Activity() {
         controls.addView(button("Hủy") {leave("calibration")});editorLayout(image,view,controls)
     }
     private fun verifyImage(key:String,id:String) {
-        if(key.startsWith("verifyunit") || key=="verifycard") {message("Đội hình chỉ dùng tọa độ; không cần xác nhận ảnh");return}
         enter("image");imageRoute=key;imageIdRoute=id
         val image=SampleImages(this).open(id) ?: return message("Không mở được ảnh")
         val controls=column();val buffer=pixels(image)
-        val anchor=if(key.startsWith("verifyanchor:")) config.anchor(key.substringAfter(':')) else null
-        val u=if(key.startsWith("verifyunit:")) config.units[key.substringAfter(':').toInt()] else null
         val profile=ResourceProfile.read(this)
-        val cardRegion=if(key=="verifycard") DeviceCalibration(this,config.size).region(Marker.CARD) else null
-        val first=cardRegion?.imageId ?: anchor?.region?.imageId ?: u?.sample?.imageId ?: if(key=="verifyresources") profile?.mainSample?.imageId else null
+        val first=profile?.mainSample?.imageId
         if(first==id) {image.recycle();message("Chọn ảnh thứ hai khác ảnh mẫu gốc");calibration();return}
-        val bounds=cardRegion?.bounds ?: anchor?.region?.bounds ?: u?.sample?.bounds ?: u?.source?.let {Rect(it.x-40,it.y-30,it.x+40,it.y+30)}
-        val card=DeviceCalibration(this,config.size).region(Marker.CARD)?.bounds.toNativeBounds()
-        val kind=if(key=="verifycard") 3 else if(u!=null) when(u.kind) {1->5;2->6;else->4} else if(anchor?.key=="NEXT") 1 else if(anchor?.key=="RETURN") 2 else 0
-        val found=if(bounds!=null) Native.findSample(buffer,image.width,image.height,image.rowBytes,bounds.toNativeBounds(),card,anchor?.model ?: u?.model ?: DeviceCalibration(this,config.size).model(Marker.CARD) ?: byteArrayOf(),kind)?.let {Rect(it[0],it[1],it[0]+it[2],it[1]+it[3])} else null
         val values=if(key=="verifyresources" && profile!=null) Native.readLoot(buffer,image.width,image.height,image.rowBytes,profile.areas.take(3).flatMap {it.toNativeBounds().toList()}.toIntArray(),profile.digits) else null
-        val good=found!=null || values?.all {it>=0}==true
-        controls.addView(label(if(values!=null) "Đọc được: ${values.joinToString(" / ")}" else if(found!=null) "Đã tìm lại ${anchor?.label ?: u?.name}" else "Chưa tìm lại được mẫu; lấy ảnh khác hoặc sửa khung",18f))
-        val regions=if(key=="verifyresources") profile?.areas?.take(3).orEmpty() else listOfNotNull(found)
+        val good=values?.let {it.size==3 && it.all {v->v>=0}}==true
+        controls.addView(label(if(values!=null) "Đọc được: ${values.joinToString(" / ")}" else "Chưa tìm lại được mẫu; lấy ảnh khác hoặc sửa khung",18f))
+        val regions=profile?.areas?.take(3).orEmpty()
         val view=CalibrationImage(this,image,regions.size.coerceAtLeast(1),regions)
         if(good) controls.addView(button("Các vị trí và số đã đúng · xác nhận") {
-            anchor?.let {it.confirmed=true;it.verifiedImage=id}
-            if(key=="verifycard") AppData.get(this).section("readiness").edit().putBoolean("card:${config.size.x}x${config.size.y}",true).putString("cardproof:${config.size.x}x${config.size.y}",id).commit()
-            if(u!=null) {u.confirmed=true;u.verifiedImage=id;ScriptLibrary(this,config.size).save(u)}
             if(key=="verifyresources") AppData.get(this).section("readiness").edit().putBoolean("resources:${config.size.x}x${config.size.y}",true).putString("proof:${config.size.x}x${config.size.y}",id).commit()
-            config.save();if(u!=null) editUnit(config.units.indexOf(u)) else if(anchor!=null) anchors() else calibration()
+            config.save();calibration()
         })
-        controls.addView(button("Chọn ảnh thứ hai khác") {chooseImage(key)});controls.addView(button("Zoom +") {view.zoomBy(1.5f)});controls.addView(button("Quay lại") {leave(if(u!=null) "detail:${config.units.indexOf(u)}" else if(anchor!=null) "anchors" else "calibration")})
+        controls.addView(button("Chọn ảnh thứ hai khác") {chooseImage(key)});controls.addView(button("Zoom +") {view.zoomBy(1.5f)});controls.addView(button("Quay lại") {leave("calibration")})
         editorLayout(image,view,controls)
     }
     override fun onDestroy() {main.removeCallbacksAndMessages(null);bitmap?.recycle();super.onDestroy()}

@@ -72,7 +72,7 @@ internal object RemoteHub {
     }}
     fun manualRevision()=synchronized(lock){db.policy().controlRevision}
     fun pauseForManual(done:(String?)->Unit) {
-        if(!GestureService.connected){done("Cần bật Trợ năng Loot Finder");return}
+        if(!GestureService.connected){done(GestureService.unavailable(app));return}
         localStop(cancelManual=false)
         val runner=ScriptRunner.current
         if(runner==null)done(null)else runner.remotePause {main.post {done(null)}}
@@ -144,7 +144,7 @@ internal object RemoteHub {
         val settings=RunSettings(context,profileId)
         val limits=settings.limits
         val missing=(cfg?.missing()?:listOf("Chưa có cấu hình thiết bị")).toMutableList()
-        if(!GestureService.connected)missing.add("Cần bật Trợ năng Loot Finder")
+        if(!GestureService.connected)missing.add(GestureService.unavailable(app))
         if(Build.VERSION.SDK_INT<30)missing.add("Chụp màn hình tự động cần Android 11 trở lên")
         val configReady=missing.isEmpty()
         if(AppUpdater.blocksRun(context))missing.add("Đang chờ cài hoặc đồng bộ cập nhật APK")

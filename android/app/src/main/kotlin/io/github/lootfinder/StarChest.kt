@@ -6,7 +6,36 @@ import kotlin.math.roundToInt
 /** The four tokens below the chest turn dark from left to right. The
  * background and tokens remain independent of the item or chest rarity. */
 internal object StarChest {
-    data class Screen(val remaining:Int, val target:ScriptPoint, val claim:Boolean=false)
+    // On treasure days the results screen replaces Return with a wider
+    // green claim button. Verify both the loot stack and the two-line label.
+    fun resultClaim(pixels:ByteBuffer,w:Int,h:Int,stride:Int):ScriptPoint? {
+        if(w<h || h<400)return null
+        val scale=minOf(w/660f,h/412.5f)
+        fun x(a:Int)=(w/2f+(a-330)*scale).roundToInt()
+        fun y(a:Int)=(h/2f+(a-206)*scale).roundToInt()
+        fun color(a:Int,b:Int,test:(Int,Int,Int)->Boolean):Boolean{
+            val i=y(b)*stride+x(a)*4
+            return test(pixels.get(i).toInt() and 255,pixels.get(i+1).toInt() and 255,pixels.get(i+2).toInt() and 255)
+        }
+        fun green(a:Int,b:Int)=color(a,b){r,g,blue->g>165 && g-r>20 && g-blue>70}
+        for(cy in 330..376 step 2){
+            if(!green(387,cy) || !green(385,cy-12) || !green(385,cy+12) ||
+                !green(293,cy+13) || green(405,cy) || green(255,cy))continue
+            fun letters(dy:Int)=(298..360 step 2).sumOf { a->
+                (dy-3..dy+3 step 2).count {b->color(a,cy+b){r,g,v->r>219&&g>219&&v>203}}
+            }
+            if(letters(-6)<9 || letters(5)<7)continue
+            for(cx in 344..382 step 2)for(top in 164..212 step 2){
+                if(color(cx,top){r,g,b->r>200&&g>130&&b<100} &&
+                    color(cx,top+27){r,g,b->r>120&&b>140&&g<130} &&
+                    color(cx,top+54){r,g,b->r<105&&g<95&&b<125})
+                    return ScriptPoint(x(330),y(cy))
+            }
+        }
+        return null
+    }
+    data class Screen(val remaining:Int, val target:ScriptPoint, val claim:Boolean=false,val treasure:Boolean=false)
+    private val hammers=intArrayOf(446,491,538,584)
     private val stars=intArrayOf(301,411,521,630,740)
     private val tokens=intArrayOf(446,491,538,583)
     private val scales=floatArrayOf(1f,0.98f,1.02f,0.96f,1.04f,0.94f,1.06f)
@@ -37,6 +66,28 @@ internal object StarChest {
             fun white(a:Int,b:Int):Boolean {
                 val c=rgb(a,b)
                 return c shr 16>225 && (c and 255)>215 && (c shr 8 and 255)>225
+            }
+            // Treasure hunt: lit window, dark plinth and four silver hammers.
+            if(white(514,112)){
+                if(green(475,538) && green(587,555) && green(580,535) &&
+                    wood(369,545) && wood(676,545) &&
+                    (480..575 step 2).count {white(it,546)}>5)
+                    return Screen(0,ScriptPoint(x(528),y(548)),treasure=true)
+                if(rgb(369,545) shr 16<90 && rgb(676,545) shr 16<90){
+                    var count=0
+                    var validHammers=true
+                    for(cx in hammers){
+                        var silver=0
+                        var dark=0
+                        for(i in -5..5 step 2)for(j in -4..4 step 2){
+                            val c=rgb(cx+i,515+j)
+                            if((c and 255)>145 && (c shr 8 and 255)>145 && c shr 16>135)silver++
+                            if(c shr 16<62 && (c and 255)<55)dark++
+                        }
+                        if(silver>=18)count++ else if(dark<18 || count>0)validHammers=false
+                    }
+                    if(validHammers && count>0)return Screen(count,ScriptPoint(w/2,h/2),treasure=true)
+                }
             }
             if(green(450,491) && green(585,491) && green(475,535) && green(586,535)
                 && wood(399,515) && wood(650,510)

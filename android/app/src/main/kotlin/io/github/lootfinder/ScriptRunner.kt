@@ -301,6 +301,22 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         manualInFlight=false;selecting=false;selected=false
         report("Tạm giữ thao tác khi mở Loot Finder; giữ phiên và chờ quay lại game")
     }
+    private var missedFrames=0
+    private var battleLogAt=0L
+    private var lastBattleMatch:Boolean?=null
+    private fun captureFailed(reason:String?) {
+        if(GestureService.disabled(context)){
+            stop("Cần bật Trợ năng Loot Finder",resumable=true)
+            return
+        }
+        if(++missedFrames<=3){
+            report("Ảnh lỗi ($phase): $reason, chụp lại $missedFrames/3")
+            return
+        }
+        missedFrames=0
+        diagnostic("Không nhận được ảnh sau 3 lần thử lại: $reason")
+        recover(false)
+    }
     private fun capture() {
         if (!alive) return
         if(remotePaused){worker.postDelayed(::capture,650);return}
@@ -337,7 +353,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         if(capturePending) {
             if(now()>=captureDeadline) {
                 capturePending=false;captureToken++
-                diagnostic("Hết thời hạn 15 giây chờ ảnh chụp");recover(false)
+                captureFailed("Hết thời hạn 15 giây chờ ảnh chụp")
             }
             worker.postDelayed(::capture,captureInterval);return
         }
@@ -349,9 +365,10 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
             if (!alive||remotePaused) { bitmap?.recycle(); return@post }
             try {
                 if (bitmap == null) {
-                    diagnostic("Không chụp được ảnh: $error")
-                    stop("Cần kiểm tra quyền chụp qua trợ năng: $error")
+                    captureFailed(error)
                 } else {
+                    if(missedFrames>0)report("Đã nhận lại ảnh sau $missedFrames lần thử lại")
+                    missedFrames=0
                     lastBitmap?.recycle(); frameAt=now();frameHouse=house;framePhase=phase;lastBitmap = bitmap
                     val watch=eventPrefs.getBoolean("rewards",false) &&
                         (deploying || phase=="SPELL_CAMERA" || phase=="RESULT" || phase=="NAV" || rewards.blocking)
@@ -412,8 +429,20 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
     }
     private fun matches(pixels: ByteBuffer, key: String): Boolean {
         val a = config.anchor(key) ?: return false
-        return Native.findSample(pixels, config.size.x, config.size.y, stride,
-            a.region.bounds.toNativeBounds(), card, a.model, if (key == "NEXT") 1 else 0) != null
+        val result=Native.findSample(pixels, config.size.x, config.size.y, stride,
+            a.region.bounds.toNativeBounds(), card, a.model, when(key) {
+                "NEXT" -> 1
+                "BATTLE" -> 3
+                else -> 0
+            })
+        if(key!="BATTLE")return result!=null
+        val match=result?.getOrNull(0)==1
+        if(phase in listOf("NAV","RETURN") && (lastBattleMatch!=match || mono()>=battleLogAt)){
+            report("BATTLE $phase khớp=$match sai lệch=${result?.getOrNull(1)?.div(100.0)} nhãn=${result?.getOrNull(2)} đã chụm=$zoomed")
+            battleLogAt=mono()+5000
+            lastBattleMatch=match
+        }
+        return match
     }
     private fun scene(pixels: ByteBuffer): ByteArray? = Native.sceneSignature(pixels, config.size.x,
         config.size.y, stride, profile.areas[4].toNativeBounds())
@@ -525,7 +554,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
                         stage.remaining==0 -> "CHEST Tiếp tục"
                         else -> "CHEST mở rương ${5-stage.remaining}/4"
                     }
-                    tap(stage.target,label,750,true)
+                    tap(stage.target,if(stage.treasure)"$label · Săn lùng kho báu" else label,750,true)
                     return
                 }
                 ChestController.Action.TIMEOUT -> {
@@ -543,7 +572,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         if(!watch && rewards.blocking)clearRewards()
         if(now()<nextAt)return
         fun isScreen(key: String) = matches(pixels, key)
-        val popup=config.anchors.firstOrNull {it.key.startsWith("POPUP_") && it.confirmed && isScreen(it.key)}
+        val popup=config.anchors.firstOrNull {it.key.startsWith("POPUP_") && isScreen(it.key)}
         if(popupKey!=null && popup?.key!=popupKey) {
             popupAbsentFrames++
             if(popupAbsentFrames<2) return
@@ -584,7 +613,9 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         }
         if(village&&phase!="RETURN"&&!atVillage())return
         val retryReturn=phase=="RETURN" && returnRetryAt>0 && now()>=returnRetryAt && !village
-        val returnPoint=if((phase!="RETURN" || retryReturn) && !preview)config.anchor("RETURN")?.let { a ->
+        val claimPoint=if(!preview && (phase=="RESULT" || retryReturn))
+            StarChest.resultClaim(pixels,bitmap.width,bitmap.height,stride) else null
+        val returnPoint=claimPoint ?: if((phase!="RETURN" || retryReturn) && !preview)config.anchor("RETURN")?.let { a ->
             if(isScreen("RETURN")) a.point else if((watch && phase=="RESULT") || retryReturn) {
                 val bounds=a.region.bounds.toNativeBounds()
                 Native.findSample(pixels,config.size.x,config.size.y,stride,bounds,card,a.model,2)?.let {
@@ -601,9 +632,9 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
             }
         } else if (returnPoint!=null) {
             returnFrames=0
-            returnRetryAt=if(watch)now()+3000 else 0
+            returnRetryAt=if(watch || claimPoint!=null)now()+3000 else 0
             checkpoint();resultSeen = true; phase = "RETURN"; until = now() + 45000
-            tap(returnPoint, "Về làng"); return
+            tap(returnPoint, if(claimPoint!=null)"Nhận phần thưởng sau trận" else "Về làng"); return
         }
         if (phase == "RETURN") {
             if (village) {
@@ -642,6 +673,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
                     zoomed = true;val token=beginGesture()
                     GestureService.pinch(config.size.x, config.size.y, { alive && token==gestureToken }) { ok -> worker.post {
                         if(token!=gestureToken || !alive) {if(alive) report("Bỏ callback cử chỉ cũ sau phục hồi");return@post}
+                        report("Chụm bản đồ hoàn tất=$ok, chờ ${config.settle} ms")
                         busy = false; nextAt = now() + config.settle; if (!ok && alive) recover(false)
                     } }
                 }
@@ -819,6 +851,7 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
         pumpCoordinates()
     }
     private fun pumpCoordinates() {
+        if(missedFrames>0)return
         if(!alive || remotePaused || remoteReobserve || busy || alignAfterReward || bonus?.needsScan==true || rewards.blocking || popupKey!=null || !GestureService.inGame || toolPausedAt!=0L || phase !in listOf("SELECT","DEPLOY")) return
         val q=manualQueue ?: return
         // A frame already requested may contain a modal. Inspect it before dispatch.

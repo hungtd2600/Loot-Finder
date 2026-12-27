@@ -136,11 +136,11 @@ internal class ScriptConfig(val context: Context, val profileId: String = Battle
         if (ResourceProfile.read(context, this@ScriptConfig.size) == null) add("Mẫu tài nguyên")
         else if(!AppData.get(context).section("readiness").getBoolean("resources:${this@ScriptConfig.size.x}x${this@ScriptConfig.size.y}",true)) add("Xác nhận tài nguyên trên ảnh thứ hai")
         for (key in listOf("BATTLE", "FIND", "ATTACK", "PREVIEW", "NEXT", "RETURN", "ACTIVE", "SURRENDER", "COOLDOWN", "SEARCH_ERROR", "ERROR_RETURN")) {
-            if (anchors.none { it.key == key && it.confirmed && it.model.size==Native.BUTTON_BYTES && valid(it.point) }) add("Điểm và mẫu ${Marker.entries.firstOrNull {it.name==key}?.label ?: key}")
+            if (anchors.none { it.key == key && it.model.size==Native.BUTTON_BYTES && valid(it.point) }) add("Điểm và mẫu ${Marker.entries.firstOrNull {it.name==key}?.label ?: key}")
         }
         if (units.none { it.kind == 0 }) add("Quân chính")
-        anchors.filter {it.key.startsWith("POPUP_") && !it.confirmed}.forEach {add("Điểm và mẫu đóng ${it.label}")}
-        if (RunSettings(context,profileId).useSpeed && anchors.none {it.key=="SPEED" && it.confirmed}) add("Điểm và mẫu 1x")
+        anchors.filter {it.key.startsWith("POPUP_") && (it.model.size!=Native.BUTTON_BYTES || !valid(it.point))}.forEach {add("Điểm và mẫu đóng ${it.label}")}
+        if (RunSettings(context,profileId).useSpeed && anchors.none {it.key=="SPEED" && it.model.size==Native.BUTTON_BYTES && valid(it.point)}) add("Điểm và mẫu 1x")
         units.forEach { u ->
             if(u.kind==0 && !u.isLine && !u.manualQuantity) add("Nhập số lần chạm ${u.name} thay mức thả hết cũ")
             if(u.skillMs !in 0..60000) add("Thời gian kỹ năng ${u.name}")

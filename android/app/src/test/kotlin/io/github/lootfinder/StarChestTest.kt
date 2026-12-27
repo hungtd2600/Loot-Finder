@@ -8,6 +8,34 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class StarChestTest {
+    @Test fun treasureResultReplay(){
+        val dir=File("../../.toolchain")
+        val files=listOf("long50-1798359399681.jpg","long50-1798359332560.jpg","chest-after.png","chest-reward.png")
+        assumeTrue(files.all{File(dir,it).isFile})
+        for((i,name) in files.withIndex()){
+            val img=ImageIO.read(File(dir,name))
+            val w=img.width;val h=img.height
+            val b=ByteBuffer.allocate(w*h*4)
+            for(c in img.getRGB(0,0,w,h,null,0,w))b.putInt(c shl 8)
+            val pt=StarChest.resultClaim(b,w,h,w*4)
+            if(i<2)assertTrue(name,pt!=null && pt.y in 595..645) else assertNull(name,pt)
+        }
+    }
+    @Test fun treasureHuntReplay(){
+        val dir=File("../../.toolchain")
+        val ids=listOf("9023805","9031328","9035332","9042709","9049075")
+        val files=ids.map { File(dir,"lf50-179835$it.png") }
+        assumeTrue(files.all{it.isFile})
+        for((i,f) in files.withIndex()){
+            val img=ImageIO.read(f)
+            val w=img.width;val h=img.height
+            val b=ByteBuffer.allocate(w*h*4)
+            for(c in img.getRGB(0,0,w,h,null,0,w))b.putInt(c shl 8)
+            val found=StarChest.detect(b,w,h,w*4)
+            assertEquals(f.name,4-i,found?.remaining)
+            assertTrue(found!!.treasure)
+        }
+    }
     private fun screen(n:Int)=StarChest.Screen(n,ScriptPoint(1152,720))
     @Test fun claimIsSeparateFromTheFourChestTaps() {
         val c=ChestController()

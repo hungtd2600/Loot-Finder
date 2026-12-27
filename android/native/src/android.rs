@@ -114,6 +114,14 @@ pub extern "system" fn Java_io_github_lootfinder_Native_findSample(
             0 => crate::screens::matches_marker(&frame, area, &model).then_some(area)?,
             1 => image::matching_button(&model, &image::button_signature(&frame, area)?).then_some(area)?,
             2 => crate::screens::find_return_area(&frame, area, &model)?,
+            3 => {
+                let sample = image::button_signature(&frame, area)?;
+                let score = image::button_distance(&model, &sample)? * 100 / image::BUTTON_BYTES;
+                let caption = score <= 3400 && crate::screens::village_caption(&frame, area);
+                let result = env.new_int_array(3).ok()?;
+                env.set_int_array_region(&result, 0, &[(crate::screens::matches_battle(&model, &sample) || caption) as i32, score as i32, caption as i32]).ok()?;
+                return Some(result.into_raw());
+            }
             _ => return None,
         };
         let result = env.new_int_array(4).ok()?;

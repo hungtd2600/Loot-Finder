@@ -68,6 +68,13 @@ class GestureService : AccessibilityService() {
 
         @Volatile var toolVisible=false
         val connected: Boolean get() = active != null
+        fun disabled(c:android.content.Context):Boolean = !connected && runCatching {
+            val own=android.content.ComponentName(c,GestureService::class.java)
+            val settings=android.provider.Settings.Secure.getString(c.contentResolver,
+                android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            settings?.split(':')?.none {android.content.ComponentName.unflattenFromString(it)==own} == true
+        }.getOrDefault(false)
+        fun unavailable(c:android.content.Context?)=if(c!=null && disabled(c)) "Cần bật Trợ năng Loot Finder" else "Đang chờ Android kết nối dịch vụ trợ năng"
         fun openSystemActivity(intent:android.content.Intent) {checkNotNull(active){"Accessibility required"}.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))}
         fun openWakeActivity() {
             val service=checkNotNull(active){"Cần bật Trợ năng"}
