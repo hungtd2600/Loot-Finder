@@ -143,11 +143,22 @@ class ScriptActivity : Activity() {
         val root=column()
         root.addView(label("Loot Finder", 28f))
         val profiles=BattleProfiles(this)
-        root.addView(button(profiles.entries.first { it.first == profiles.selected }.second) {
+        val profileRow=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
+        val picker=button(profiles.entries.first { it.first == profiles.selected }.second) {
             AlertDialog.Builder(this).setItems(profiles.entries.map { it.second }.toTypedArray()) { _, i ->
                 profiles.select(profiles.entries[i].first); config=ScriptConfig(this); home()
             }.show()
+        }
+        picker.maxLines=2
+        picker.ellipsize=android.text.TextUtils.TruncateAt.END
+        profileRow.addView(picker,LinearLayout.LayoutParams(0,-2,1f))
+        profileRow.addView(button("Đổi tên") {
+            renameProfile(profiles) { name -> picker.text=name }
+        },LinearLayout.LayoutParams(-2,-2).apply {
+            marginStart=dp(8)
+            bottomMargin=dp(8)
         })
+        root.addView(profileRow)
         root.addView(label("Tự đánh và lặp trận · ${config.size.x} × ${config.size.y}"))
         val search=RunSettings(this, config.profileId)
         val resourcesRow=LinearLayout(this).apply { orientation=if(resources.configuration.screenWidthDp>=600) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL }
@@ -529,13 +540,22 @@ class ScriptActivity : Activity() {
             runCatching {save(input.text.toString().trim())}.onFailure {message(it.message ?: "Không lưu được")}
         }.setNegativeButton("Hủy",null).show()
     }
+    private fun renameProfile(profiles:BattleProfiles,onSaved:(String)->Unit) {
+        val selected=profiles.selected
+        val name=profiles.entries.first {it.first==selected}.second
+        promptName("Đổi tên hồ sơ",name) {
+            require(profiles.selected==selected) {"Hồ sơ đang chọn đã thay đổi. Hãy mở lại hồ sơ."}
+            profiles.rename(it)
+            onSaved(it)
+        }
+    }
     private fun profiles() {
         enter("profiles");val root=column();root.addView(button("‹ Trang chính") {leave("home")});root.addView(label("Hồ sơ đánh",24f))
         val profiles=BattleProfiles(this)
         profiles.entries.forEach {(id,name)->root.addView(button((if(id==profiles.selected) "✓ " else "")+name) {profiles.select(id);config=ScriptConfig(this);profiles()})}
         root.addView(button("+ Tạo hồ sơ") {promptName("Tên hồ sơ") {profiles.create(it);config=ScriptConfig(this);profiles()}})
         root.addView(button("Nhân bản hồ sơ đang chọn") {promptName("Tên bản sao") {config.save();profiles.duplicate(it);config=ScriptConfig(this);profiles()}})
-        root.addView(button("Đổi tên hồ sơ đang chọn") {promptName("Đổi tên",profiles.entries.first {it.first==profiles.selected}.second) {profiles.rename(it);profiles()}})
+        root.addView(button("Đổi tên hồ sơ đang chọn") {renameProfile(profiles) {profiles()}})
         root.addView(button("Xóa hồ sơ đang chọn") {AlertDialog.Builder(this).setMessage("Xóa hồ sơ này? Thư viện thao tác vẫn được giữ.").setPositiveButton("Xóa") {_,_->runCatching {profiles.delete();config=ScriptConfig(this);profiles()}.onFailure {message(it.message.orEmpty())}}.setNegativeButton("Hủy",null).show()})
         show(scroll(root))
     }

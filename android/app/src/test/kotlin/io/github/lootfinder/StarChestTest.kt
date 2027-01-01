@@ -8,6 +8,67 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class StarChestTest {
+    @Test fun onlyContiguousLitSwordsOnTheRightAreActionable(){
+        // Synthetic pixels exercise the detector even without private game captures.
+        val stride=800*4+16
+        val frame=ByteBuffer.allocate(stride*500)
+        fun fill(x:IntRange,y:IntRange,rgb:Int){
+            for(j in y)for(i in x)frame.putInt(j*stride+i*4,rgb shl 8)
+        }
+        fun detect()=StarChest.detect(frame,800,500,stride)
+        fill(0..799,0..499,0xb97840)
+        fill(260..555,190..335,0x6e6c84)
+        val swords=listOf(365,414,462)
+        fun blade(index:Int,on:Boolean){
+            val cx=swords[index]
+            fill(cx-8..cx+8,402..418,if(on)0xdef9ff else 0x322313)
+        }
+        for(i in swords.indices)blade(i,true)
+        assertEquals(3,detect()?.remaining)
+        blade(1,false)
+        assertNull(detect())
+        blade(0,false)
+        assertEquals(1,detect()?.remaining)
+        blade(2,false)
+        assertNull(detect())
+        fill(360..472,400..435,0x97da59)
+        assertNull(detect())
+        fill(384..445,411..418,0xffffff)
+        assertEquals(0,detect()?.remaining)
+    }
+
+    @Test fun swordCardReplay(){
+        val dir=File("../../.toolchain/jan2")
+        val files=listOf("reward.png","two.png","one.png","end.png","probe-1-result12.jpg",
+            "initial.png","probe-1-before.jpg","probe-1-end.jpg")
+        assumeTrue(files.all {File(dir,it).isFile})
+        for((index,name) in files.withIndex()){
+            val img=ImageIO.read(File(dir,name))
+            val w=img.width;val h=img.height
+            val b=ByteBuffer.allocate(w*h*4)
+            for(c in img.getRGB(0,0,w,h,null,0,w))b.putInt(c shl 8)
+            val found=StarChest.detect(b,w,h,w*4)
+            if(index>=5)assertNull(name,found) else {
+                val stage=requireNotNull(found){name}
+                assertTrue(name,stage.swordCard)
+                assertEquals(name,(3-index).coerceAtLeast(0),stage.remaining)
+                assertTrue(name,stage.target.y in if(index<3) 650..750 else 1146..1240)
+            }
+        }
+    }
+
+    @Test fun distinctSwordStagesRequireStableFrames(){
+        val c=ChestController()
+        val card=screen(3).copy(swordCard=true)
+        assertEquals(ChestController.Action.WAIT,c.observe(screen(3),0))
+        for(i in 0..3){
+            val frame=card.copy(remaining=3-i)
+            val t=500L+i*2000L
+            assertEquals(ChestController.Action.WAIT,c.observe(frame,t))
+            assertEquals(ChestController.Action.TAP,c.observe(frame,t+500))
+            assertEquals(ChestController.Action.WAIT,c.observe(frame,t+1000))
+        }
+    }
     @Test fun treasureResultReplay(){
         val dir=File("../../.toolchain")
         val files=listOf("long50-1798359399681.jpg","long50-1798359332560.jpg","chest-after.png","chest-reward.png")

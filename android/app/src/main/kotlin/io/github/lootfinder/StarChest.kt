@@ -34,13 +34,55 @@ internal object StarChest {
         }
         return null
     }
-    data class Screen(val remaining:Int, val target:ScriptPoint, val claim:Boolean=false,val treasure:Boolean=false)
+    data class Screen(val remaining:Int, val target:ScriptPoint, val claim:Boolean=false,
+                      val treasure:Boolean=false, val swordCard:Boolean=false)
+    // Event cards sit on vertical wooden planks. The card and prize can change
+    // colour, so count the bright blades below the plinth, not the illustration.
+    private fun swordCard(pixels:ByteBuffer,w:Int,h:Int,stride:Int):Screen? {
+        val scale=minOf(w/800f,h/500f)
+        fun x(a:Int)=(w/2f+(a-400)*scale).roundToInt()
+        fun y(b:Int)=(h/2f+(b-250)*scale).roundToInt()
+        fun color(a:Int,b:Int,test:(Int,Int,Int)->Boolean):Boolean {
+            val i=y(b)*stride+x(a)*4
+            return test(pixels.get(i).toInt() and 255,pixels.get(i+1).toInt() and 255,pixels.get(i+2).toInt() and 255)
+        }
+        fun wood(a:Int,b:Int)=color(a,b){r,g,v->r>54 && r-g in 4..108 && g-v in 10..120}
+        if(!wood(210,220) || !wood(205,350) || !wood(680,295) || !wood(650,398))return null
+        fun green(a:Int,b:Int)=color(a,b){r,g,v->g>160 && g-r>21 && g-v>60}
+        // The green Continue button is below the prize, never the small
+        // green "New" badge attached to the bottom of a prize card.
+        for(cy in 400..450 step 2){
+            if(!green(369,cy) || !green(462,cy) || !green(369,cy-11) || !green(462,cy+11) ||
+                green(340,cy) || green(493,cy))continue
+            val letters=(385..446 step 2).sumOf {a->(cy-7..cy+7 step 2).count {b->
+                color(a,b){r,g,v->r>222 && g>222 && v>216}
+            }}
+            if(letters>=25 && color(735,410){r,g,v->r>80 && g>54 && v<70 && r>g})
+                return Screen(0,ScriptPoint(x(415),y(cy)),swordCard=true)
+        }
+        fun rim(a:Int,b:Int)=color(a,b){r,g,v->v>=g && v>75 && v-r in -8..95}
+        if(!rim(281,255) || !rim(540,280))return null
+        var remaining=0
+        for(cx in intArrayOf(365,414,462)){
+            var silver=0
+            var dark=0
+            for(offset in -5..5)for(dx in -2..2){
+                val a=cx+dx-offset*3/4
+                val b=410+offset
+                if(color(a,b){r,g,v->r>140 && g>160 && v>175 && v>=r})silver++
+                if(color(a,b){r,g,v->r<85 && g<75 && v<65})dark++
+            }
+            if(silver>=28)remaining++ else if(dark<30 || remaining>0)return null
+        }
+        return if(remaining>0)Screen(remaining,ScriptPoint(x(412),y(245)),swordCard=true) else null
+    }
     private val hammers=intArrayOf(446,491,538,584)
     private val stars=intArrayOf(301,411,521,630,740)
     private val tokens=intArrayOf(446,491,538,583)
     private val scales=floatArrayOf(1f,0.98f,1.02f,0.96f,1.04f,0.94f,1.06f)
     fun detect(pixels:ByteBuffer,w:Int,h:Int,stride:Int):Screen? {
         if(w<h || h<300)return null
+        swordCard(pixels,w,h,stride)?.let {return it}
         val base=minOf(w/1040f,h/650f)
         for(factor in scales) {
             val scale=base*factor
@@ -138,6 +180,7 @@ internal object StarChest {
 internal class ChestController {
     enum class Action { CLEAR, WAIT, TAP, TIMEOUT }
     private var previous=-1
+    private var previousCard=false
     private var lastTap=-1
     private var sentAt=0L
     private var attempts=0
@@ -156,8 +199,9 @@ internal class ChestController {
         absent=0
         if(!active){start=now;sentAt=now}
         if(now-start>=20000)return Action.TIMEOUT
-        val stable=previous==stage
+        val stable=previous==stage && previousCard==screen.swordCard
         previous=stage
+        previousCard=screen.swordCard
         if(!stable)return Action.WAIT
         if(lastTap==stage){
             if(attempts>=2 || now-sentAt<2500)return Action.WAIT

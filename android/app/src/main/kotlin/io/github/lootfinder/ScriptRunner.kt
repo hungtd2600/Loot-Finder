@@ -550,6 +550,8 @@ internal class ScriptRunner(private val context: Context, private var config: Sc
                     until=now()+45000
                     lastGesture=JSONObject().put("chestRemaining",stage.remaining).put("point",stage.target.json())
                     val label=when {
+                        stage.swordCard && stage.remaining==0 -> "CHEST Thẻ sự kiện · Tiếp tục"
+                        stage.swordCard -> "CHEST Mở thẻ sự kiện ${4-stage.remaining}/3"
                         stage.claim -> "CHEST Nhận Thưởng Sao"
                         stage.remaining==0 -> "CHEST Tiếp tục"
                         else -> "CHEST mở rương ${5-stage.remaining}/4"
